@@ -1,88 +1,85 @@
 import { callMcpTool } from '../connectors/mcp-client.js';
 import { a2aBus } from '../a2a/bus.js';
 
-interface ScheduledJob {
+// Routines are named checks a person runs on demand. Nothing here runs on a timer:
+// the platform does no background work, and every run starts from a click or an API call.
+
+interface Routine {
   name: string;
-  intervalMs: number;
-  handler: () => Promise<void>;
-  timer?: ReturnType<typeof setInterval>;
+  agent: string;
+  description: string;
+  handler: () => Promise<unknown>;
   lastRunAt?: number;
+  lastError?: string;
   runCount: number;
   errorCount: number;
 }
 
-const jobs = new Map<string, ScheduledJob>();
+const routines = new Map<string, Routine>();
 
-export function scheduleJob(name: string, intervalMs: number, handler: () => Promise<void>): void {
-  const job: ScheduledJob = { name, intervalMs, handler, runCount: 0, errorCount: 0 };
-  const wrapped = async () => {
-    job.lastRunAt = Date.now();
-    job.runCount++;
-    try {
-      console.log(`[scheduler] running: ${name}`);
-      await handler();
-    } catch (err) {
-      job.errorCount++;
-      console.error(`[scheduler] job ${name} failed:`, err instanceof Error ? err.message : err);
-    }
-  };
-  job.timer = setInterval(wrapped, intervalMs);
-  jobs.set(name, job);
+function define(name: string, agent: string, description: string, handler: () => Promise<unknown>): void {
+  routines.set(name, { name, agent, description, handler, runCount: 0, errorCount: 0 });
 }
 
-export function startScheduler(): void {
-  console.log('[scheduler] starting autonomous agents...');
+define('aria-lead-scan', 'ARIA', 'Search for FSBO, distressed and motivated-seller leads', async () => {
+  const leads = await callMcpTool('search_leads', { criteria: 'FSBO distressed motivated-seller', limit: 20, source: 'manual' });
+  a2aBus.broadcast('ARIA', 'lead_alert', { source: 'aria-lead-scan', timestamp: Date.now(), leads });
+  return leads;
+});
 
-  // ARIA: scan for new leads every hour
-  scheduleJob('aria-lead-scan', 60 * 60 * 1000, async () => {
-    const result = await callMcpTool('search_leads', { criteria: 'FSBO distressed motivated-seller', limit: 20, source: 'scheduled' });
-    a2aBus.broadcast('ARIA', 'lead_alert', { source: 'aria-lead-scan', timestamp: Date.now(), leads: result });
-  });
+define('mesh-cve-scan', 'MESH', 'Scan for critical and high CVEs', async () => {
+  const vulnerabilities = await callMcpTool('scan_vulnerabilities', { scope: 'full', severity: ['critical', 'high'], source: 'manual' });
+  a2aBus.broadcast('MESH', 'security_alert', { source: 'mesh-cve-scan', timestamp: Date.now(), vulnerabilities });
+  return vulnerabilities;
+});
 
-  // MESH: CVE scan every 24 hours
-  scheduleJob('mesh-cve-scan', 24 * 60 * 60 * 1000, async () => {
-    const result = await callMcpTool('scan_vulnerabilities', { scope: 'full', severity: ['critical', 'high'], source: 'scheduled' });
-    a2aBus.broadcast('MESH', 'security_alert', { source: 'mesh-cve-scan', timestamp: Date.now(), vulnerabilities: result });
-  });
+define('forge-fleet-health', 'FORGE', 'Check robot fleet health and alerts', async () => {
+  const fleet = await callMcpTool('get_robot_fleet_status', { includeAlerts: true, source: 'manual' });
+  a2aBus.broadcast('FORGE', 'fleet_alert', { source: 'forge-fleet-health', timestamp: Date.now(), fleet });
+  return fleet;
+});
 
-  // FORGE: fleet health every 15 minutes
-  scheduleJob('forge-fleet-health', 15 * 60 * 1000, async () => {
-    const result = await callMcpTool('get_robot_fleet_status', { includeAlerts: true, source: 'scheduled' });
-    a2aBus.broadcast('FORGE', 'fleet_alert', { source: 'forge-fleet-health', timestamp: Date.now(), fleet: result });
-  });
+define('infra-cost-scan', 'INFRA', 'Look for infrastructure cost savings', async () => {
+  const report = await callMcpTool('optimize_costs', { scope: 'all', source: 'manual' });
+  a2aBus.broadcast('INFRA', 'cost_alert', { source: 'infra-cost-scan', timestamp: Date.now(), report });
+  return report;
+});
 
-  // INFRA: cost optimization check every 6 hours
-  scheduleJob('infra-cost-scan', 6 * 60 * 60 * 1000, async () => {
-    const result = await callMcpTool('optimize_costs', { scope: 'all', source: 'scheduled' });
-    a2aBus.broadcast('INFRA', 'cost_alert', { source: 'infra-cost-scan', timestamp: Date.now(), report: result });
-  });
+define('brain-synthesis', 'BRAIN', 'Ask BRAIN for a cross-domain synthesis', async () => {
+  a2aBus.broadcast('BRAIN', 'synthesis_trigger', { source: 'manual', timestamp: Date.now(), trigger: 'manual-synthesis' });
+  return { requested: true };
+});
 
-  // BRAIN: cross-domain synthesis every 2 hours
-  scheduleJob('brain-synthesis', 2 * 60 * 60 * 1000, async () => {
-    a2aBus.broadcast('BRAIN', 'synthesis_trigger', { source: 'scheduled', timestamp: Date.now(), trigger: 'periodic-synthesis' });
-  });
-
-  console.log(`[scheduler] ${jobs.size} autonomous jobs scheduled`);
-}
-
-export function stopScheduler(): void {
-  for (const job of jobs.values()) {
-    if (job.timer) clearInterval(job.timer);
+/** Runs one routine now. Called only from a person's request. */
+export async function runRoutine(name: string): Promise<{ name: string; ok: boolean; result?: unknown; error?: string }> {
+  const r = routines.get(name);
+  if (!r) throw new Error(`Unknown routine: ${name}`);
+  r.lastRunAt = Date.now();
+  r.runCount++;
+  try {
+    const result = await r.handler();
+    r.lastError = undefined;
+    return { name, ok: true, result };
+  } catch (err) {
+    r.errorCount++;
+    r.lastError = err instanceof Error ? err.message : String(err);
+    return { name, ok: false, error: r.lastError };
   }
-  jobs.clear();
-  console.log('[scheduler] stopped');
 }
 
 export function getSchedulerStatus() {
   return {
-    jobCount: jobs.size,
-    jobs: Array.from(jobs.values()).map(j => ({
-      name: j.name,
-      intervalMs: j.intervalMs,
-      intervalHuman: j.intervalMs >= 3600000 ? `${j.intervalMs / 3600000}h` : j.intervalMs >= 60000 ? `${j.intervalMs / 60000}m` : `${j.intervalMs}ms`,
-      lastRunAt: j.lastRunAt,
-      runCount: j.runCount,
-      errorCount: j.errorCount,
+    mode: 'manual',
+    note: 'Routines run only when a person starts them. Nothing runs in the background.',
+    jobCount: routines.size,
+    jobs: Array.from(routines.values()).map((r) => ({
+      name: r.name,
+      agent: r.agent,
+      description: r.description,
+      lastRunAt: r.lastRunAt,
+      lastError: r.lastError,
+      runCount: r.runCount,
+      errorCount: r.errorCount,
     })),
   };
 }

@@ -11,6 +11,8 @@ import { assistantRouter } from '../assistant/index.js';
 import { engineeringRouter } from '../engineering/index.js';
 import { harnessRouter } from '../harness/routes.js';
 import { jobsRouter } from '../orchestrator/routes.js';
+import { appsRouter, knowledgeRouter, connectionsRouter } from '../apps/routes.js';
+import { getSchedulerStatus, runRoutine } from '../scheduler/index.js';
 import { createTask, listTasks, getTask, cancelTask, resolveEdit, deleteTask } from './tasks.js';
 import {
   createDeployment, listDeployments, getDeployment, promote, restart, stop, remove, providerStatus, productionUrl,
@@ -62,6 +64,9 @@ ideRouter.use('/assistant', assistantRouter);
 ideRouter.use('/engineering', engineeringRouter);
 ideRouter.use('/harness', harnessRouter);
 ideRouter.use('/jobs', jobsRouter);
+ideRouter.use('/apps', appsRouter);
+ideRouter.use('/knowledge', knowledgeRouter);
+ideRouter.use('/connections', connectionsRouter);
 
 ideRouter.get('/fs/tree', h(() => ({ root: 'src', tree: listTree() })));
 ideRouter.get('/fs/file', h((req) => ({ path: req.query.path, content: readSrc(String(req.query.path ?? '')) })));
@@ -106,8 +111,16 @@ ideRouter.post('/deployments', h(async (req) => {
   const provider = (req.body?.provider ?? 'local') as Provider;
   const target = (req.body?.target === 'production' ? 'production' : 'preview') as Target;
   if (!PROVIDERS.includes(provider)) throw new Error('provider must be local, netlify or vercel');
+  // Cloud uploads need an explicit approval from the person, separate from picking the provider.
+  if (provider !== 'local' && req.body?.approveCloud !== true) {
+    throw new Error(`Uploading to ${provider} sends your code to the cloud. Approve it first: resend with approveCloud: true.`);
+  }
   return createDeployment(provider, target);
 }));
+
+// Routines: named agent checks. They run only when a person clicks Run.
+ideRouter.get('/routines', h(() => getSchedulerStatus()));
+ideRouter.post('/routines/:name/run', h((req) => runRoutine(req.params.name)));
 ideRouter.get('/deployments/:id', h((req) => {
   const d = getDeployment(req.params.id);
   if (!d) throw new Error('Deployment not found');

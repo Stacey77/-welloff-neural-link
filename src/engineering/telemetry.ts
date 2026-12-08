@@ -33,6 +33,8 @@ function gauss(): number {
   return Math.sqrt(-2 * Math.log(Math.random() || 1e-12)) * Math.cos(2 * Math.PI * Math.random());
 }
 
+const SIM_MAX_MS = Number(process.env.NL_SIM_MAX_MS ?? 10 * 60_000);
+
 export class TelemetryHub {
   private buffers = new Map<string, Map<string, Sample[]>>();
   private subs = new Map<string, Set<(e: TelemetryEvent) => void>>();
@@ -148,7 +150,12 @@ export class TelemetryHub {
     const p = this.store.get(projectId);
     if (!p) throw new Error(`unknown project ${projectId}`);
     if (this.sims.has(projectId)) return;
-    const timer = setInterval(() => this.safeTick(projectId), Math.max(200, intervalMs));
+    // Started only by a click, and it stops itself after SIM_MAX_MS so nothing keeps running unattended.
+    const startedAt = Date.now();
+    const timer = setInterval(() => {
+      if (Date.now() - startedAt > SIM_MAX_MS) { this.stopSimulation(projectId); return; }
+      this.safeTick(projectId);
+    }, Math.max(200, intervalMs));
     timer.unref?.();
     this.sims.set(projectId, timer);
     p.telemetry.running = true;

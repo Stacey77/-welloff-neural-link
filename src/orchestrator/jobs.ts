@@ -13,7 +13,7 @@ import { notify } from '../assistant/notify.js';
 import { REGISTRY, capability, isAction, registryText } from './registry.js';
 
 export type TaskStatus = 'pending' | 'running' | 'done' | 'failed' | 'awaiting_approval' | 'rejected' | 'skipped';
-export type JobStatus = 'awaiting_start' | 'planning' | 'running' | 'awaiting_approval' | 'done' | 'failed' | 'cancelled';
+export type JobStatus = 'awaiting_start' | 'planning' | 'awaiting_plan_approval' | 'running' | 'awaiting_approval' | 'done' | 'failed' | 'cancelled';
 
 export interface JobTask {
   id: string;
@@ -38,7 +38,6 @@ export interface Job {
   input: string;
   source: { type: 'manual' | 'webhook' | 'trigger'; name?: string; ref?: string };
   status: JobStatus;
-  autoApprove: boolean;
   createdAt: number;
   updatedAt: number;
   plan?: { summary: string; source: 'llm' | 'rules'; model?: string; note?: string };
@@ -53,6 +52,8 @@ const MAX_JOBS = 300;
 const MAX_RUNNING = 3;
 const MAX_TASKS = 8;
 
+// Approval model: a job never starts itself. A person starts it (which plans it), approves the
+// plan (which runs the read-only tasks), and approves each action task separately.
 let jobs: Job[] = readJson<Job[]>(FILE, []).map((j) =>
   ['planning', 'running'].includes(j.status)
     ? { ...j, status: 'failed', error: 'Interrupted by a server restart', tasks: j.tasks.map((t) => (t.status === 'running' ? { ...t, status: 'failed', error: 'Interrupted by a server restart' } : t)) }
@@ -74,7 +75,7 @@ function touch(j: Job): void {
 
 /* ── Planning ── */
 
-const PLANNER_SYSTEM = `You are TON, the head orchestrator. Break a job into tasks for specialist agents and subagents, which run automatically and report back to you.
+const PLANNER_SYSTEM = `You are TON, the head orchestrator. Break a job into tasks for specialist agents and subagents. The owner reviews your plan before anything runs; approved tasks then report back to you.
 
 Agents you can assign (use only these agents and commands):
 ${registryText()}
@@ -217,14 +218,20 @@ const queue: string[] = [];
 
 async function drive(jobId: string): Promise<void> {
   const j = getJob(jobId);
-  if (!j || ['done', 'failed', 'cancelled', 'awaiting_start'].includes(j.status)) return;
+  if (!j || ['done', 'failed', 'cancelled', 'awaiting_start', 'awaiting_plan_approval'].includes(j.status)) return;
   if (active.has(jobId)) return;
   if (active.size >= MAX_RUNNING) { if (!queue.includes(jobId)) queue.push(jobId); return; }
   active.add(jobId);
   try {
     await traced(`job ${j.title}`, 'chain', { job: j.id, input: j.input }, async () => {
-      if (!j.tasks.length) await planJob(j);
-      j.status = 'running';
+      if (j.status === 'planning') {
+        if (!j.tasks.length) await planJob(j);
+        // Stop here: the plan waits for a person to approve it before any task runs.
+        j.status = 'awaiting_plan_approval';
+        touch(j);
+        return;
+      }
+      if (j.status !== 'running') return;
       touch(j);
       for (;;) {
         if ((j.status as JobStatus) === 'cancelled') return;
@@ -232,7 +239,7 @@ async function drive(jobId: string): Promise<void> {
           if (t.status !== 'pending') continue;
           const deps = t.dependsOn.map((id) => j.tasks.find((x) => x.id === id)!).filter(Boolean);
           if (deps.some((d) => ['failed', 'rejected', 'skipped'].includes(d.status))) { t.status = 'skipped'; continue; }
-          if (t.action && !j.autoApprove && deps.every((d) => d.status === 'done')) t.status = 'awaiting_approval';
+          if (t.action && deps.every((d) => d.status === 'done')) t.status = 'awaiting_approval';
         }
         const ready = j.tasks.filter((t) => t.status === 'pending' && t.dependsOn.every((id) => j.tasks.find((x) => x.id === id)?.status === 'done'));
         if (!ready.length) break;
@@ -263,7 +270,8 @@ async function drive(jobId: string): Promise<void> {
 
 /* ── Public API ── */
 
-export interface CreateJobOptions { title?: string; source?: Job['source']; autoRun?: boolean; autoApprove?: boolean; tasks?: Omit<JobTask, 'status' | 'action'>[] }
+/** `start: true` means a person asked for the job just now, so planning begins; it still stops for plan approval. */
+export interface CreateJobOptions { title?: string; source?: Job['source']; start?: boolean; tasks?: Omit<JobTask, 'status' | 'action'>[] }
 
 export function createJob(input: string, opts: CreateJobOptions = {}): Job {
   const text = input.trim();
@@ -273,8 +281,7 @@ export function createJob(input: string, opts: CreateJobOptions = {}): Job {
     title: (opts.title ?? text.split('\n')[0]).slice(0, 120),
     input: text.slice(0, 8_000),
     source: opts.source ?? { type: 'manual' },
-    status: opts.autoRun === false ? 'awaiting_start' : 'planning',
-    autoApprove: Boolean(opts.autoApprove),
+    status: opts.start ? 'planning' : 'awaiting_start',
     createdAt: Date.now(),
     updatedAt: Date.now(),
     tasks: opts.tasks ? validatePlan({ tasks: opts.tasks }).tasks : [],
@@ -284,7 +291,7 @@ export function createJob(input: string, opts: CreateJobOptions = {}): Job {
   jobs.unshift(j);
   if (jobs.length > MAX_JOBS) jobs.length = MAX_JOBS;
   touch(j);
-  if (j.status !== 'awaiting_start') void drive(j.id);
+  if (j.status === 'planning') void drive(j.id);
   return j;
 }
 
@@ -296,6 +303,25 @@ export function startJob(id: string): Job {
   if (!j) throw new Error('Job not found');
   if (j.status !== 'awaiting_start') throw new Error(`Job is ${j.status}`);
   j.status = 'planning';
+  touch(j);
+  void drive(id);
+  return j;
+}
+
+/** Approves or rejects TON's plan. Approval runs the tasks; action tasks still wait for their own approval. */
+export function decidePlan(id: string, approve: boolean): Job {
+  const j = getJob(id);
+  if (!j) throw new Error('Job not found');
+  if (j.status !== 'awaiting_plan_approval') throw new Error(`Job is ${j.status}, not waiting for plan approval`);
+  j.reports.push({ at: Date.now(), from: 'owner', taskId: '-', summary: approve ? 'Approved the plan' : 'Rejected the plan' });
+  capture('agent_run', 'owner', `${approve ? 'Approved' : 'Rejected'} plan for job ${j.id}`, j.plan?.summary ?? '');
+  if (!approve) {
+    j.status = 'cancelled';
+    for (const t of j.tasks) if (t.status === 'pending') t.status = 'skipped';
+    touch(j);
+    return j;
+  }
+  j.status = 'running';
   touch(j);
   void drive(id);
   return j;

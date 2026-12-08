@@ -6,7 +6,7 @@ import { queryEvents, emit, allEvents } from './events.js';
 import { getPolicy, updatePolicy } from './guardrails.js';
 import { behaviorSettings, clearIntervention, riskScores, setIntervention, updateBehavior } from './behavior.js';
 import { addHold, applyRetention, capture, exportRecords, governanceStatus, releaseHold, search, updateGovernance } from './governance.js';
-import { incidents, eventsFor, retriage, review, setStatus } from './threat.js';
+import { incidents, eventsFor, retriage, review, sendToLindy, setStatus } from './threat.js';
 import { inventory } from './inventory.js';
 import { scan } from './detectors.js';
 import { ask } from '../llm/index.js';
@@ -130,6 +130,7 @@ securityRouter.post('/incidents/review', h(() => review()));
 securityRouter.get('/incidents/:id/events', h((req) => eventsFor(req.params.id)));
 securityRouter.post('/incidents/:id/status', h((req) => setStatus(req.params.id, req.body?.status, req.body?.note)));
 securityRouter.post('/incidents/:id/triage', h((req) => retriage(req.params.id)));
+securityRouter.post('/incidents/:id/lindy', h((req) => sendToLindy(req.params.id)));
 
 securityRouter.get('/tools', h(async () => ({ ...(await toolAccessStats()), mode: getPolicy().toolAccess, codeExecution: getPolicy().codeExecution, skills: listSkills() })));
 securityRouter.get('/tools/search', h((req) => searchTools(String(req.query.q ?? ''), Math.min(15, Number(req.query.limit) || 6))));

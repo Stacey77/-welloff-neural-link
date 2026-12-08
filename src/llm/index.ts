@@ -188,6 +188,10 @@ export async function chat(chain: string[], req: ChatRequest, meta: { agent?: st
   checkActor(agent);
   for (const spec of chain) {
     const started = Date.now();
+    if (req.tools?.length && getProvider(splitSpec(spec).provider)?.noTools) {
+      attempts.push({ spec, ok: false, error: 'skipped: this provider does not support tool calling', latencyMs: 0 });
+      continue;
+    }
     try {
       const { provider, model } = splitSpec(spec);
       const ctx = { agent, spec, local: Boolean(getProvider(provider)?.local) };
@@ -336,8 +340,18 @@ export async function council(prompt: string, specs: string[], judgeSpec?: strin
 
 /* ── Overview ── */
 
+async function discoverLocal(): Promise<void> {
+  await Promise.all(PROVIDERS.filter((p) => p.local).map(async (p) => {
+    if (!(await probeLocal(p))) return;
+    try {
+      const ids = (await listRemoteModels(p)).filter((id) => !/embed/i.test(id));
+      if (ids.length) saveDiscovered(p.id, ids);
+    } catch { /* a local server may not list models */ }
+  }));
+}
+
 export async function describe() {
-  await Promise.all(PROVIDERS.filter((p) => p.local).map((p) => probeLocal(p)));
+  await discoverLocal();
   const s = getSettings();
   return {
     providers: s.providerOrder.map((id) => getProvider(id)!).map((p) => ({

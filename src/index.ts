@@ -12,7 +12,7 @@ import type { AgentResult } from './types/index.js';
 import { a2aBus } from './a2a/bus.js';
 import { apiKeyAuth, auditLog } from './middleware/auth.js';
 import { getMetrics } from './observability/metrics.js';
-import { startScheduler, getSchedulerStatus } from './scheduler/index.js';
+import { getSchedulerStatus, runRoutine } from './scheduler/index.js';
 import { streamTon } from './stream/sse.js';
 import { executeDag } from './workflow/dag.js';
 import type { DagPlan } from './workflow/dag.js';
@@ -23,10 +23,10 @@ import { initDeployments } from './ide/deploy.js';
 import { wrapPage } from './ide/static-site.js';
 import { gatewayRouter } from './integrations/openai-gateway.js';
 import { lindyRouter } from './integrations/lindy.js';
-import { startThreatResponse } from './security/threat.js';
-import { assistantWebhookRouter, startWatch } from './assistant/index.js';
+import { assistantWebhookRouter } from './assistant/index.js';
 import { jobsWebhookRouter } from './orchestrator/routes.js';
 import { startTriggers } from './orchestrator/triggers.js';
+import { stopAllApps } from './apps/apps.js';
 
 const PORT = parseInt(process.env.PORT ?? '3001', 10);
 const AGENTS = [
@@ -37,7 +37,9 @@ const AGENTS = [
 
 const app = express();
 app.use(cors());
-app.use(express.json({ limit: '1mb' }));
+const jsonSmall = express.json({ limit: '1mb' });
+const jsonLarge = express.json({ limit: '120mb' });
+app.use((req, res, next) => (req.path === '/ide/api/apps/import' ? jsonLarge : jsonSmall)(req, res, next));
 app.use(auditLog);
 
 app.get('/health', (_req, res) => {
@@ -54,6 +56,15 @@ app.get('/stream/ton', (req, res) => {
 
 app.get('/scheduler', (_req, res) => {
   res.json(getSchedulerStatus());
+});
+
+// Routines never run on a timer; a person starts each run.
+app.post('/scheduler/:name/run', apiKeyAuth, async (req, res) => {
+  try {
+    res.json(await runRoutine(req.params.name));
+  } catch (err) {
+    res.status(404).json({ error: err instanceof Error ? err.message : String(err) });
+  }
 });
 
 app.post('/workflow', apiKeyAuth, async (req, res) => {
@@ -211,16 +222,18 @@ app.get('/dashboard', sendPage('index.html'));
 
 const server = http.createServer(app);
 startGateway(server);
-if (process.env.NL_SCHEDULER !== 'off') startScheduler();
 
 server.listen(PORT, () => {
   console.log(`welloff-neural-link running on port ${PORT}`);
   console.log(`Agents: ${AGENTS.join(', ')}`);
   if (!isDeployment) {
+    // Nothing starts on its own: no timers, no restored deployments, no background agents.
+    // Triggers only file jobs that wait for a person to start them.
     initDeployments();
-    startThreatResponse();
-    startWatch();
     startTriggers();
+    process.once('exit', stopAllApps);
+    process.once('SIGTERM', stopAllApps);
+    process.once('SIGINT', stopAllApps);
     console.log(`IDE: http://localhost:${PORT}`);
   }
 });

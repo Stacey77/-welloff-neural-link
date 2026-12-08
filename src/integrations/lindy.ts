@@ -1,7 +1,7 @@
 import { Router, type Request, type Response } from 'express';
 import { randomUUID, timingSafeEqual } from 'crypto';
 import { envValue } from '../llm/catalog.js';
-import { route } from '../core/router.js';
+import { createJob } from '../orchestrator/jobs.js';
 import { AgentIdSchema } from '../types/index.js';
 import { scan, redact } from '../security/detectors.js';
 import { emit } from '../security/events.js';
@@ -69,13 +69,19 @@ lindyRouter.post('/', async (req: Request, res: Response) => {
   }
   const body = (req.body ?? {}) as Record<string, unknown>;
   capture('lindy_in', 'lindy', 'Inbound call from Lindy', JSON.stringify(body).slice(0, 8_000));
+  // Inbound calls never run agents directly. They file a job that waits in the Jobs inbox
+  // until a person starts it and approves its plan.
   try {
-    const agentId = body.agentId ? AgentIdSchema.parse(String(body.agentId).toUpperCase()) : 'TON';
-    const command = String(body.command ?? 'dispatch');
-    const params = { ...((body.params as Record<string, unknown>) ?? {}), ...(body.message ? { message: String(body.message) } : {}) };
-    if (agentId === 'TON' && !params.message) throw new Error('Send a message, or an agentId and command.');
-    const result = await route({ id: randomUUID(), agentId, command, params, timestamp: Date.now() });
-    res.json({ ok: true, agentId, result });
+    const agentId = body.agentId ? AgentIdSchema.parse(String(body.agentId).toUpperCase()) : undefined;
+    const message = String(body.message ?? (body.params as Record<string, unknown> | undefined)?.message ?? '').trim();
+    const command = body.command ? String(body.command) : undefined;
+    if (!message && !(agentId && command)) throw new Error('Send a message, or an agentId and command.');
+    const input = message || `Run ${agentId}.${command} with ${JSON.stringify(body.params ?? {}).slice(0, 2_000)}`;
+    const tasks = agentId && agentId !== 'TON' && command
+      ? [{ id: 't1', agent: agentId, command, params: { ...((body.params as Record<string, unknown>) ?? {}), ...(message ? { message } : {}) }, dependsOn: [], purpose: 'Requested by Lindy' }]
+      : undefined;
+    const j = createJob(input, { title: String(body.title ?? `From Lindy: ${input}`).slice(0, 120), source: { type: 'webhook', name: 'lindy' }, tasks });
+    res.status(202).json({ ok: true, jobId: j.id, status: j.status, note: 'Queued for approval in the IDE Jobs screen. Nothing runs until a person starts it.' });
   } catch (err) {
     res.status(400).json({ ok: false, error: err instanceof Error ? err.message : String(err) });
   }

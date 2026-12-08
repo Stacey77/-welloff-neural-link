@@ -136,7 +136,7 @@ export async function callOpenAiCompat(p: ProviderInfo, model: string, req: Chat
     messages: toOpenAiMessages(req),
     [p.maxTokensField ?? 'max_tokens']: req.maxTokens ?? 8_000,
   };
-  if (req.tools?.length) {
+  if (req.tools?.length && !p.noTools) {
     body.tools = req.tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.input_schema } }));
   }
   let res: Response;
@@ -168,7 +168,9 @@ export async function callOpenAiCompat(p: ProviderInfo, model: string, req: Chat
   }));
   const fr = String(choice.finish_reason ?? '');
   const stop: StopReason = toolCalls.length || fr === 'tool_calls' ? 'tool_use' : fr === 'length' ? 'max_tokens' : fr === 'content_filter' ? 'refusal' : 'end';
-  const text = typeof msg.content === 'string' ? msg.content : Array.isArray(msg.content) ? msg.content.map((c: any) => c.text ?? '').join('') : '';
+  let text = typeof msg.content === 'string' ? msg.content : Array.isArray(msg.content) ? msg.content.map((c: any) => c.text ?? '').join('') : '';
+  const citations: string[] = Array.isArray(json.citations) ? json.citations.map(String) : Array.isArray(json.search_results) ? json.search_results.map((r: any) => String(r.url ?? '')).filter(Boolean) : [];
+  if (citations.length) text = `${text}\n\nSources:\n${citations.slice(0, 10).map((u, i) => `[${i + 1}] ${u}`).join('\n')}`;
   return {
     text: text.trim(),
     toolCalls,

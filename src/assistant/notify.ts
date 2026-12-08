@@ -48,12 +48,11 @@ export function hasKey(key: string): boolean {
   return key in store.get().keys;
 }
 
-/** Records a notification and sends it to Lindy when configured. Returns null if `key` was already notified. */
+/** Records a notification in the IDE. Nothing is sent anywhere until a person clicks Send. Returns null if `key` was already notified. */
 export function notify(input: NotifyInput): Notification | null {
   const data = store.get();
   if (input.key && data.keys[input.key]) return null;
   const at = new Date(input.at ?? Date.now()).toISOString();
-  const outbound = lindyStatus().outbound;
   const n: Notification = {
     id: randomUUID(),
     kind: input.kind,
@@ -63,7 +62,7 @@ export function notify(input: NotifyInput): Notification | null {
     at,
     read: false,
     ...(input.key ? { key: input.key } : {}),
-    delivered: outbound ? {} : { lindy: 'skipped' },
+    delivered: {},
   };
   data.items.push(n);
   if (data.items.length > MAX_ITEMS) data.items.splice(0, data.items.length - MAX_ITEMS);
@@ -74,7 +73,15 @@ export function notify(input: NotifyInput): Notification | null {
   }
   store.save();
   emit(n, 'created');
-  if (outbound) void deliver(n);
+  return n;
+}
+
+/** Sends one notification to Lindy. Only called when a person approves it. */
+export async function sendNotification(id: string): Promise<Notification> {
+  const n = store.get().items.find((x) => x.id === id);
+  if (!n) throw new Error('Notification not found');
+  if (!lindyStatus().outbound) throw new Error('Lindy outbound is not configured (LINDY_WEBHOOK_URL)');
+  await deliver(n);
   return n;
 }
 

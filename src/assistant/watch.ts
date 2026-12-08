@@ -56,32 +56,20 @@ export function runWatchOnce(now = Date.now()): Notification[] {
   return fired;
 }
 
-let timer: NodeJS.Timeout | null = null;
 let lastRun: { at: string; fired: number; error?: string } | null = null;
 
-function tick(): void {
+/** Checks deadlines and follow-ups once. Runs only when a person opens EVE or clicks Check now. */
+export function checkNow(): { at: string; fired: number; error?: string } {
   try {
     lastRun = { at: new Date().toISOString(), fired: runWatchOnce().length };
   } catch (err) {
     lastRun = { at: new Date().toISOString(), fired: 0, error: err instanceof Error ? err.message : String(err) };
-    console.error('[assistant] watch failed:', lastRun.error);
   }
-}
-
-export function startWatch(intervalMs = 60_000): void {
-  if (timer) return;
-  timer = setInterval(tick, intervalMs);
-  timer.unref();
-  setImmediate(tick);
-}
-
-export function stopWatch(): void {
-  if (timer) clearInterval(timer);
-  timer = null;
+  return lastRun;
 }
 
 export function watchStatus() {
-  return { running: Boolean(timer), lastRun };
+  return { mode: 'manual', lastRun };
 }
 
 /* ── Inbound events ── */

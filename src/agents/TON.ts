@@ -48,8 +48,8 @@ Find tools with search_tools and call them with call_tool (or, when available, r
 
 export async function handle(command: AgentCommand): Promise<unknown> {
   if (command.command === 'job') {
-    const j = createJob(String(command.params?.message ?? command.params?.input ?? ''), { source: { type: 'manual', name: 'TON.job' }, autoApprove: false });
-    return { orchestratedBy: 'TON', jobId: j.id, status: j.status, note: 'The job runs in the background; agents report back to TON. Check it in the IDE Jobs screen or with nl job <id>.' };
+    const j = createJob(String(command.params?.message ?? command.params?.input ?? ''), { source: { type: 'manual', name: 'TON.job' } });
+    return { orchestratedBy: 'TON', jobId: j.id, status: j.status, note: 'The job is waiting for you in the IDE Jobs screen. Start it, approve the plan, and approve any actions; agents then report back to TON.' };
   }
   if (command.command === 'jobStatus') return getJob(String(command.params?.id ?? '')) ?? { error: 'Job not found' };
   const userMessage =

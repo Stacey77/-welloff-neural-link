@@ -1,6 +1,7 @@
 import { listMcpTools, callMcpTool } from '../connectors/mcp-client.js';
 import type { ToolSpec } from '../llm/index.js';
 import { listSkills, loadSkill, skillIndexText } from './skills.js';
+import { readNote, searchNotes, vaultPath } from '../knowledge/obsidian.js';
 
 // Instead of loading every MCP tool definition into the prompt, agents get four small
 // meta-tools and pull in only the definitions they search for.
@@ -50,8 +51,21 @@ export const META_TOOLS: ToolSpec[] = [
   { name: 'load_skill', description: 'Load the full text of a skill, or one of its extra files.', input_schema: { type: 'object', properties: { name: { type: 'string' }, file: { type: 'string' } }, required: ['name'] } },
 ];
 
+export const NOTE_TOOLS: ToolSpec[] = [
+  { name: 'search_notes', description: "Search the owner's Obsidian vault (their notes, plans, clients, research). Returns matching notes with snippets. Use #tag to filter by tag.", input_schema: { type: 'object', properties: { query: { type: 'string' }, limit: { type: 'number' } }, required: ['query'] } },
+  { name: 'read_note', description: 'Read one note from the Obsidian vault by its path, with its tags, links and backlinks.', input_schema: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'] } },
+];
+
+export function metaTools(): ToolSpec[] {
+  return vaultPath() ? [...META_TOOLS, ...NOTE_TOOLS] : META_TOOLS;
+}
+
 export async function runMetaTool(name: string, input: Record<string, unknown>): Promise<unknown> {
   switch (name) {
+    case 'search_notes':
+      return searchNotes(String(input.query ?? ''), Math.min(20, Number(input.limit) || 8));
+    case 'read_note':
+      return readNote(String(input.path ?? ''));
     case 'search_tools': {
       const found = await searchTools(String(input.query ?? ''), Math.min(15, Number(input.limit) || 6));
       return found.length ? found : 'No matching tools. Try other words.';
@@ -71,7 +85,7 @@ export async function runMetaTool(name: string, input: Record<string, unknown>):
 }
 
 export function isMetaTool(name: string): boolean {
-  return META_TOOLS.some((t) => t.name === name);
+  return META_TOOLS.some((t) => t.name === name) || NOTE_TOOLS.some((t) => t.name === name);
 }
 
 const tokens = (v: unknown) => Math.ceil(JSON.stringify(v).length / 4);

@@ -5,10 +5,12 @@ my Base  Universal AGENT
 
 `npm run dev`, then open http://localhost:3001.
 
+**Nothing runs unless you start it.** The server has no timers, schedulers or background agents. Jobs, routines, deadline checks, incident reviews, AI triage, Lindy messages, app runs and deployments each start from a click or an explicit API call. Anything that reaches a cloud service (Netlify, Vercel, Lindy) asks for a second confirmation. Nothing uses containers, virtual machines, virtual desktops or remote servers.
+
 - **Editor**: file explorer, TypeScript editor, quick open (`Ctrl+P`), save (`Ctrl+S`), typecheck (`Ctrl+Shift+B`), terminal for running agents.
 - **Agent panel** (`Ctrl+L`) and **Agent Manager** (`Ctrl+E`): describe a change; the coding agent plans, reads code, proposes edits and typechecks. Each edit is a diff you accept or reject. Set `IDE_AGENT_MODEL` to change the model (default `claude-opus-5-5`).
-- **Deployments**: `Local` builds an immutable snapshot of the workspace, runs it on its own port, and shows build and runtime logs plus a live preview. Promote a ready deployment to production at http://localhost:4000 (`NL_PROD_PORT`); promoting an older one is an instant rollback. Production is restored when the server restarts.
-- **Netlify / Vercel**: publish the static IDE and dashboard. Add `NETLIFY_AUTH_TOKEN` (optional `NETLIFY_SITE_ID`) or `VERCEL_TOKEN` (optional `VERCEL_TEAM_ID`, `VERCEL_PROJECT`) under Environment.
+- **Deployments**: `Local` builds an immutable snapshot of the workspace, runs it on its own port, and shows build and runtime logs plus a live preview. Promote a ready deployment to production at http://localhost:4000 (`NL_PROD_PORT`); promoting an older one is an instant rollback. After a server restart, deployments stay stopped until you click Restart.
+- **Netlify / Vercel**: publish the static IDE and dashboard after you confirm the upload (the API needs `approveCloud: true`). Add `NETLIFY_AUTH_TOKEN` (optional `NETLIFY_SITE_ID`) or `VERCEL_TOKEN` (optional `VERCEL_TEAM_ID`, `VERCEL_PROJECT`) under Environment.
 - **Environment**: edit `.env` with values hidden. Changes apply to new deployments and the next restart.
 
 The IDE API writes files, edits `.env` and starts processes, so it accepts only same-origin requests from localhost. Set `NEURAL_API_KEY` to allow remote access.
@@ -37,7 +39,7 @@ Security in the IDE, or `nl security status`.
 - **DMARC analyzer**: DMARC, SPF (including the 10-lookup limit) and DKIM via DNS, a grade, the next record to publish, and aggregate-report summaries.
 - **Behaviour**: per-agent risk from its own risky actions, decayed over 7 days, with coach, review and restrict interventions.
 - **Data governance**: append-only, hash-chained archive of model calls, Lindy messages, emails and incidents, with search, export, retention and legal holds.
-- **Threat response**: every 5 minutes, events are correlated into incidents, triaged by a model and sent to Lindy when high or critical.
+- **Threat response**: when you click Review, events are correlated into incidents. AI triage and Send to Lindy are separate buttons on each incident.
 
 ## Tool access beyond MCP
 
@@ -48,11 +50,11 @@ Security in the IDE, or `nl security status`.
 
 ## EVE
 
-An assistant with lasting memory of your LLCs, clients, projects, prospects and deadlines. She extracts them from conversation, reminds you 7 days and 1 day before deadlines and on the day, and turns inbound webhooks into notifications. Point Zapier, Make, Lindy or Calendly at `POST /assistant/events` with `Authorization: Bearer <ASSISTANT_WEBHOOK_SECRET>`.
+An assistant with lasting memory of your LLCs, clients, projects, prospects and deadlines. She extracts them from conversation, reminds you 7 days and 1 day before deadlines and on the day, and turns inbound webhooks into notifications. She checks deadlines when you open her screen or click Check now, and sends a notification to Lindy only when you click Send. Point Zapier, Make, Lindy or Calendly at `POST /assistant/events` with `Authorization: Bearer <ASSISTANT_WEBHOOK_SECRET>`.
 
 ## Engineering
 
-AXIOM turns a plain-language goal into an architecture plan, a 16-node swarm sizes each component (MORTEX picks materials, SENTINEL checks safety), and every design is verified with a 1D beam FEA solver and thermal checks. Stream sensor readings to `/ide/api/engineering/projects/<id>/telemetry`, or start the labelled simulator, to keep verifying live. Results are engineering aids; stress concentrations, welds and full 3D effects still need a qualified engineer's review.
+AXIOM turns a plain-language goal into an architecture plan, a 16-node swarm sizes each component (MORTEX picks materials, SENTINEL checks safety), and every design is verified with a 1D beam FEA solver and thermal checks. Stream sensor readings to `/ide/api/engineering/projects/<id>/telemetry`, or start the labelled simulator (it stops itself after 10 minutes, `NL_SIM_MAX_MS`), to keep verifying live. Results are engineering aids; stress concentrations, welds and full 3D effects still need a qualified engineer's review.
 
 ## Harness and context engineering
 
@@ -60,8 +62,22 @@ AXIOM turns a plain-language goal into an architecture plan, a 16-node swarm siz
 - **Context engineering**: each step records what fills the context window (system, tools, history, tool results). Oversized tool results are clipped, and long runs are compacted into a fresh transcript built from a summary, so no provider is sent an edited history.
 - **Evals**: suites in `evals/*.json` run cases against several models or agents with exact checks and an LLM judge. Run them in the IDE's Harness screen.
 
-## Jobs: automatic dispatch to agents and subagents
+## Jobs: approved dispatch to agents and subagents
 
-Give TON a job in the IDE's **Jobs** screen, with `job <description>` in the terminal, `TON.job` via `/dispatch`, or `POST /jobs` with `Authorization: Bearer <JOBS_WEBHOOK_SECRET>`. TON plans it from a capability registry of every agent (or by keyword when no model is configured), runs the tasks in dependency order and in parallel where possible, and spawns general subagents for research and drafting. Each task reports to TON over the A2A bus (`job.report`), and TON writes the final report, which also arrives as an EVE notification.
+Give TON a job in the IDE's **Jobs** screen, with `job <description>` in the terminal, `TON.job` via `/dispatch`, or `POST /jobs` with `Authorization: Bearer <JOBS_WEBHOOK_SECRET>`. TON plans it from a capability registry of every agent (or by keyword when no model is configured) and shows you the plan. **Nothing runs until you approve the plan.** Approved tasks run in dependency order, in parallel where possible, with general subagents for research and drafting. Each task reports to TON over the A2A bus (`job.report`), and TON writes the final report, which also arrives as an EVE notification.
 
-Commands that spend money, deploy, send messages or change records wait for approval unless the job allows them. Jobs start on their own from triggers (serious security incidents, engineering telemetry failures, prospect replies, bookings, deadlines due tomorrow, and scheduled scans), each of which can be turned off or set to wait for you. Automatic jobs are de-duplicated for 30 minutes and limited to 20 per hour (`NL_MAX_AUTO_JOBS_PER_HOUR`).
+Every job passes these gates:
+
+1. **Start.** Jobs from the IDE start planning when you create them. Jobs from triggers, webhooks, Lindy and `TON.job` wait in the list until you click Start planning.
+2. **Plan approval.** `POST /ide/api/jobs/<id>/plan/approve` (or the button) runs the plan; `plan/reject` cancels it.
+3. **Action approval.** Commands that spend money, deploy, send messages or change records wait again for their own approval.
+
+Triggers (serious security incidents, engineering telemetry failures, prospect replies, bookings, deadlines due tomorrow, and routine results) only file jobs. They are de-duplicated for 30 minutes and limited to 20 per hour (`NL_MAX_TRIGGERED_JOBS_PER_HOUR`).
+
+**Routines** (ARIA lead scan, MESH CVE scan, FORGE fleet check, INFRA cost scan, BRAIN synthesis) run when you click Run in Jobs → Routines, or with `POST /scheduler/<name>/run`.
+
+## Connect: your apps, local models and Obsidian
+
+- **Apps** from Claude, Google AI Studio, Perplexity and Antigravity: import a GitHub repository, a zip or a local folder. The IDE detects the stack (static, Claude React artifact, Vite, Next.js, Node or Python), lists the API keys the app reads, and runs it as a local process on its own port when you click Run. Apps stop when you click Stop or the server exits. Dockerfile-only apps are not run, because containers are not used.
+- **Models**: Gemini (`GEMINI_API_KEY`), Perplexity Sonar (`PERPLEXITY_API_KEY`, answers include sources) and LM Studio (`LMSTUDIO_BASE_URL`, default `http://127.0.0.1:1234/v1`, models discovered from the running server).
+- **Obsidian**: set `OBSIDIAN_VAULT_PATH`. Agents get read-only `search_notes` and `read_note` tools, and EVE uses your matching notes as context.

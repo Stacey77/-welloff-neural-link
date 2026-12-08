@@ -125,7 +125,6 @@ async function startLocal(d: Deployment): Promise<void> {
     ...readEnvFile(),
     PORT: String(port),
     NL_DEPLOYMENT_ID: d.id,
-    NL_SCHEDULER: d.target === 'production' ? 'on' : 'off',
   };
   log(d, `Starting server on port ${port}`);
   const child = spawn(process.execPath, ['dist/index.js'], { cwd: dir, env: childEnv, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -350,6 +349,7 @@ export async function restart(id: string): Promise<Deployment> {
   if (!d || d.provider !== 'local') throw new Error('Only local deployments can be restarted');
   if (procs.has(id)) throw new Error('Deployment is already running');
   d.state = 'deploying';
+  if (d.isProduction) ensureProxy();
   try {
     await startLocal(d);
   } catch (err) {
@@ -444,17 +444,12 @@ function ensureProxy(): void {
 }
 
 export function initDeployments(): void {
-  const prod = deployments.find((d) => d.provider === 'local' && d.isProduction);
-  if (prod) {
-    ensureProxy();
-    if (prod.state === 'stopped') {
-      prod.state = 'deploying';
-      log(prod, 'Restoring production after server start');
-      startLocal(prod).catch((err) => {
-        prod.state = 'error';
-        prod.error = err instanceof Error ? err.message : String(err);
-        log(prod, prod.error, 'error');
-      });
+  // Deployments are never restarted automatically. A production deployment that was running
+  // before the server stopped stays stopped until a person clicks Restart.
+  for (const d of deployments) {
+    if (d.provider === 'local' && (d.state === 'deploying' || d.state === 'ready')) {
+      d.state = 'stopped';
+      log(d, 'Server restarted; deployment left stopped until you restart it');
     }
   }
   const shutdown = () => {

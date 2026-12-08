@@ -1,4 +1,5 @@
 import { LlmSession, type ChatMessage } from '../llm/index.js';
+import { searchNotes, vaultPath } from '../knowledge/obsidian.js';
 import { contextEntities, describe, formatDue, relevantEntities, summary, upcomingDeadlines, type Entity, type EntityType } from './memory.js';
 import { rememberText } from './extract.js';
 import { list as listNotifications } from './notify.js';
@@ -43,7 +44,18 @@ function systemPrompt(message: string, ctx: Entity[], now: number): string {
     'Relevant memory:',
     ctx.length ? ctx.map((e) => describe(e, now, 4)).join('\n') : '(nothing relevant on file)',
     ...(unread.length ? ['', 'Unread alerts:', ...unread.map((n) => `- ${n.title}`)] : []),
+    ...vaultContext(message),
   ].join('\n');
+}
+
+function vaultContext(message: string): string[] {
+  if (!vaultPath()) return [];
+  try {
+    const hits = searchNotes(message, 3);
+    return hits.length ? ['', "From the owner's Obsidian notes:", ...hits.map((h) => `- ${h.title} (${h.path}): ${h.snippet}`)] : [];
+  } catch {
+    return [];
+  }
 }
 
 function trimmed(turns: Turn[]): Turn[] {

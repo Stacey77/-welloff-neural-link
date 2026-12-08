@@ -585,9 +585,10 @@ div.CodeMirror-cursors { visibility: hidden; position: relative; z-index: 3; }
     <div class="brand"><span class="brand-mark" aria-hidden="true"></span><span class="brand-name">Neural Link</span></div>
     <div class="seg" role="group" aria-label="Surface">
       <button type="button" data-surface="editor" aria-pressed="true" title="Editor (Ctrl+E toggles)">Editor</button>
-      <button type="button" data-surface="jobs" aria-pressed="false" title="Jobs: TON runs agents and subagents automatically">Jobs <span class="n" id="jobs-count" hidden>0</span></button>
+      <button type="button" data-surface="jobs" aria-pressed="false" title="Jobs: TON plans agents and subagents; you approve before anything runs">Jobs <span class="n" id="jobs-count" hidden>0</span></button>
       <button type="button" data-surface="manager" aria-pressed="false" title="Agent Manager (Ctrl+E toggles)">Agent Manager <span class="n" id="review-count" hidden>0</span></button>
       <button type="button" data-surface="deploy" aria-pressed="false" title="Deployments">Deployments</button>
+      <button type="button" data-surface="connect" aria-pressed="false" title="Your apps, local models and Obsidian">Connect</button>
       <button type="button" data-surface="models" aria-pressed="false" title="Models, agents and integrations">Models</button>
       <button type="button" data-surface="harness" aria-pressed="false" title="Harness, context and evals">Harness</button>
       <button type="button" data-surface="engineering" aria-pressed="false" title="Engineering orchestration">Engineering</button>
@@ -727,6 +728,16 @@ div.CodeMirror-cursors { visibility: hidden; position: relative; z-index: 3; }
           <div class="list" id="eve-mem"></div></section>
         <section><h3>Watchers</h3><div id="eve-watch"></div></section>
       </aside>
+    </section>
+
+    <!-- Connect surface -->
+    <section class="surface s-sec" id="s-connect" data-surface="connect" hidden>
+      <nav class="subnav" id="con-nav" aria-label="Connect sections">
+        <button type="button" data-cv="overview" aria-pressed="true">Overview</button>
+        <button type="button" data-cv="apps" aria-pressed="false">Apps</button>
+        <button type="button" data-cv="obsidian" aria-pressed="false">Obsidian</button>
+      </nav>
+      <div class="sec-body" id="con-body"></div>
     </section>
 
     <!-- Jobs surface -->
@@ -1250,6 +1261,7 @@ function setSurface(name) {
   if (name === 'engineering') loadEngineering();
   if (name === 'harness') renderHarness();
   if (name === 'jobs') loadJobs();
+  if (name === 'connect') renderConnect();
 }
 $$('.titlebar [data-surface]').forEach((b) => b.addEventListener('click', () => setSurface(b.dataset.surface)));
 
@@ -1444,7 +1456,7 @@ function renderTaskDetail() {
   const el = $('#mg-detail');
   const t = S.selTask && S.details.get(S.selTask);
   if (!t) {
-    el.innerHTML = `<div class="empty" style="padding:30px 0">${S.selTask ? 'Loading task…' : 'Pick a task to see its plan, changes and activity. Agents run in the background, so you can start several and review each when it finishes.'}</div>`;
+    el.innerHTML = `<div class="empty" style="padding:30px 0">${S.selTask ? 'Loading task…' : 'Pick a task to see its plan, changes and activity. Each task runs only after you start it. You can start several and review each when it finishes.'}</div>`;
     return;
   }
   const edits = t.artifacts.filter((a) => a.kind === 'edit');
@@ -1602,9 +1614,11 @@ async function deploy(provider, target) {
   if (!needLive('Deploying')) return;
   const p = S.depMeta.providers?.[provider];
   if (p && !p.ready) { toast(`Add ${p.needs} under Environment to deploy to ${provider}.`, true); showView('env'); return; }
+  // Cloud uploads need a second, explicit approval. Nothing goes to the cloud without it.
+  if (provider !== 'local' && !confirm(`Upload the IDE build to ${provider === 'netlify' ? 'Netlify' : 'Vercel'} (${target})?\n\nThis sends files to a cloud service. Nothing is uploaded unless you click OK.`)) { toast('Cloud deploy cancelled'); return; }
   const btn = $('#dp-go'); btn.disabled = true;
   try {
-    const d = await api('/ide/api/deployments', { method: 'POST', body: { provider, target } });
+    const d = await api('/ide/api/deployments', { method: 'POST', body: { provider, target, approveCloud: provider !== 'local' } });
     S.selDep = d.id; S.depTab = 'build'; if (S.surface !== 'deploy') setSurface('deploy');
     toast(`Deploying ${d.id} to ${provider} · ${target}`);
     await refreshDeploys(true);
@@ -1881,7 +1895,7 @@ async function secOverview() {
   const pcls = d.posture >= 80 ? 'ok' : d.posture >= 60 ? 'warn' : 'bad';
   const max = Math.max(1, ...d.hourly);
   return `${demoNote()}
-    <div><h2>Security overview</h2><p class="sub">Guardrails run on every model call, Lindy webhook and gateway request. Threat response reviews events every 5 minutes${d.lastReviewAt ? `; last review ${when(d.lastReviewAt)}` : ''}.</p></div>
+    <div><h2>Security overview</h2><p class="sub">Guardrails run on every model call, Lindy webhook and gateway request. Threat response reviews events when you click Review under Incidents${d.lastReviewAt ? `; last review ${when(d.lastReviewAt)}` : ''}.</p></div>
     <div class="kpis">
       <div class="kpi"><div class="l">Posture</div><div class="v ${pcls}">${d.posture}<span style="font-size:13px;color:var(--text-3)">/100</span></div></div>
       <div class="kpi"><div class="l">Open incidents</div><div class="v ${d.criticalOpen ? 'bad' : d.openIncidents ? 'warn' : 'ok'}">${d.openIncidents}</div></div>
@@ -2011,12 +2025,12 @@ async function secThreat() {
   const d = await secGet('/incidents', 'incidents');
   const sel = d.incidents.find((i) => i.id === S.sec.incident) || d.incidents[0];
   return `${demoNote()}
-    <div><h2>Threat response</h2><p class="sub">Every 5 minutes, new security events are correlated into incidents (injection campaigns, secret exposure, malicious email, spoofable domains, hidden agents, restricted agents). New incidents get an AI triage, and high or critical ones are sent to Lindy.${d.lastRunAt ? ` Last review ${when(d.lastRunAt)}.` : ''}</p></div>
+    <div><h2>Threat response</h2><p class="sub">When you click Review, new security events are correlated into incidents (injection campaigns, secret exposure, malicious email, spoofable domains, hidden agents, restricted agents). Nothing runs on a timer: AI triage and Lindy alerts run only when you click them.${d.lastRunAt ? ` Last review ${when(d.lastRunAt)}.` : ''}</p></div>
     <div class="form-row"><button type="button" class="btn primary" data-act="review">Run review now</button></div>
     <div class="two"><div class="list">${d.incidents.length ? d.incidents.map((i) => `<div class="item click${sel && sel.id === i.id ? ' sel' : ''}" data-inc="${esc(i.id)}">${sevPill(i.severity)}<span class="t">${esc(i.title)}</span><span class="x">${esc(i.status)} · opened ${when(i.openedAt)} · ${i.eventIds.length} event(s)${i.notified === 'sent' ? ' · sent to Lindy' : ''}</span></div>`).join('') : '<div class="empty" style="padding:0">No incidents.</div>'}</div>
     <div>${sel ? `<div class="pol"><div class="form-row">${sevPill(sel.severity)}<span class="t" style="font-weight:600">${esc(sel.title)}</span></div><div class="kv"><span>Status</span><span>${esc(sel.status)}</span><span>Rule</span><span>${esc(sel.rule)}</span><span>Actor</span><span>${esc(sel.actor)}</span></div>
       ${sel.triage ? `<div class="verdict" style="margin:0"><div class="m">${sel.triage.model ? `AI triage · ${esc(sel.triage.model)}` : 'AI triage unavailable'}</div><div class="tx">${esc(sel.triage.summary || sel.triage.error)}</div></div>` : ''}
-      <div class="form-row">${sel.status !== 'acknowledged' && sel.status !== 'resolved' ? `<button type="button" class="btn" data-st="${esc(sel.id)}|acknowledged">Acknowledge</button>` : ''}${sel.status !== 'resolved' ? `<button type="button" class="btn accept" data-st="${esc(sel.id)}|resolved">Resolve</button>` : `<button type="button" class="btn" data-st="${esc(sel.id)}|open">Reopen</button>`}<button type="button" class="btn" data-retriage="${esc(sel.id)}">Re-run triage</button></div>
+      <div class="form-row">${sel.status !== 'acknowledged' && sel.status !== 'resolved' ? `<button type="button" class="btn" data-st="${esc(sel.id)}|acknowledged">Acknowledge</button>` : ''}${sel.status !== 'resolved' ? `<button type="button" class="btn accept" data-st="${esc(sel.id)}|resolved">Resolve</button>` : `<button type="button" class="btn" data-st="${esc(sel.id)}|open">Reopen</button>`}<button type="button" class="btn" data-retriage="${esc(sel.id)}">${sel.triage ? 'Re-run AI triage' : 'Run AI triage'}</button><button type="button" class="btn" data-tolindy="${esc(sel.id)}">Send to Lindy</button>${sel.notified ? `<span class="h">Lindy: ${esc(sel.notified)}</span>` : ''}</div>
       <h3 style="margin-top:6px">Timeline</h3><ul class="timeline">${sel.timeline.map((t) => `<li><span class="t">${clock(t.at)}</span><span class="k">·</span><span class="x">${esc(t.text)}</span></li>`).join('')}</ul></div>` : ''}</div></div>`;
 }
 
@@ -2051,8 +2065,8 @@ $('#sec-body').addEventListener('click', async (e) => {
     return;
   }
   const act = t.closest('[data-act]')?.dataset.act;
-  const clear = t.closest('[data-clear]'), iv = t.closest('[data-iv]'), st = t.closest('[data-st]'), rt = t.closest('[data-retriage]'), rel = t.closest('[data-release]');
-  if (!act && !clear && !iv && !st && !rt && !rel) return;
+  const clear = t.closest('[data-clear]'), iv = t.closest('[data-iv]'), st = t.closest('[data-st]'), rt = t.closest('[data-retriage]'), rel = t.closest('[data-release]'), tl = t.closest('[data-tolindy]');
+  if (!act && !clear && !iv && !st && !rt && !rel && !tl) return;
   if (act === 'email-sample') { $('#email-raw').value = SAMPLE_EMAIL; return; }
   if (act === 'email' && !S.live) { S.sec.email = { raw: $('#email-raw').value || SAMPLE_EMAIL, report: EXAMPLE_EMAIL_REPORT }; renderSecurity(); return; }
   if (!needLive('This action')) return;
@@ -2083,6 +2097,7 @@ $('#sec-body').addEventListener('click', async (e) => {
     else if (iv) { const [actor, level] = iv.dataset.iv.split('|'); await api(SEC + '/behavior/intervene', { method: 'POST', body: { actor, level, reason: 'Set manually from the IDE' } }); toast(`${level} applied to ${actor}`); }
     else if (st) { const [id, status] = st.dataset.st.split('|'); await api(`${SEC}/incidents/${id}/status`, { method: 'POST', body: { status } }); refreshSecBadges(); }
     else if (rt) { await api(`${SEC}/incidents/${rt.dataset.retriage}/triage`, { method: 'POST', body: {} }); toast('Triage updated'); }
+    else if (tl) { if (!confirm('Send this incident to your Lindy agent? This calls an outside service.')) return; const r = await api(`${SEC}/incidents/${tl.dataset.tolindy}/lindy`, { method: 'POST', body: {} }); toast(r.notified === 'sent' ? 'Sent to Lindy' : 'Lindy did not accept it', r.notified !== 'sent'); }
     else if (rel) { await api(`${SEC}/governance/holds/${rel.dataset.release}`, { method: 'DELETE' }); toast('Hold released'); }
     renderSecurity();
   } catch (err) { toast(err.message, true); if (btn) btn.disabled = false; }
@@ -2126,6 +2141,8 @@ function eveExample() {
 async function loadEve() {
   if (!S.live) { Object.assign(S.eve, eveExample()); renderEve(); return; }
   try {
+    // EVE checks deadlines when you open her screen; there is no background watcher.
+    await api(EVE + '/check', { method: 'POST', body: {} }).catch(() => null);
     const [h, m, n, st] = await Promise.all([api(EVE + '/chat'), api(`${EVE}/memory?type=${S.eve.type}&q=${encodeURIComponent(S.eve.q)}`), api(EVE + '/notifications'), api(EVE + '/status')]);
     S.eve.history = h.history; S.eve.entities = m.entities; S.eve.summary = m.summary; S.eve.notifs = n.notifications; S.eve.status = st;
     renderEve(); openEveStream();
@@ -2154,7 +2171,7 @@ function eveBadge() {
 function renderEve() { renderEveThread(); renderEveSide(); eveBadge(); }
 function renderEveThread() {
   const el = $('#eve-thread');
-  if (!S.eve.history.length) { el.innerHTML = `<div class="empty" style="padding:0;max-width:60ch">EVE keeps a lasting memory of your LLCs, clients, projects, prospects and deadlines, and watches for bookings, approaching deadlines and prospect replies. Tell her about your business to start, for example: “Habitaculum LLC is my real estate company. Client Marco Ruiz needs the Oak Street proposal by Dec 3.”</div>`; return; }
+  if (!S.eve.history.length) { el.innerHTML = `<div class="empty" style="padding:0;max-width:60ch">EVE keeps a lasting memory of your LLCs, clients, projects, prospects and deadlines, and tells you about bookings, approaching deadlines and prospect replies when you open this screen. Tell her about your business to start, for example: “Habitaculum LLC is my real estate company. Client Marco Ruiz needs the Oak Street proposal by Dec 3.”</div>`; return; }
   el.innerHTML = (S.live ? '' : '<div class="callout">Example conversation. Start neural-link to talk to EVE.</div>') + S.eve.history.map((t) => {
     const m = t.message;
     if (m.role === 'user') return `<div class="me">${esc(m.content)}</div>`;
@@ -2164,7 +2181,7 @@ function renderEveThread() {
   el.scrollTop = el.scrollHeight;
 }
 function renderEveSide() {
-  $('#eve-notifs').innerHTML = S.eve.notifs.slice(0, 20).map((n) => `<div class="notif ${esc(n.kind)}${n.read ? ' read' : ''}"><span class="t">${esc(n.title)}</span>${n.body ? `<span class="d">${esc(n.body)}</span>` : ''}<span class="w">${when(n.at)}${n.delivered?.lindy === 'sent' ? ' · sent to Lindy' : ''}</span></div>`).join('') || '<div class="empty" style="padding:0">Nothing yet. Bookings, deadlines and prospect replies appear here.</div>';
+  $('#eve-notifs').innerHTML = S.eve.notifs.slice(0, 20).map((n) => `<div class="notif ${esc(n.kind)}${n.read ? ' read' : ''}"><span class="t">${esc(n.title)}</span>${n.body ? `<span class="d">${esc(n.body)}</span>` : ''}<span class="w">${when(n.at)}${n.delivered?.lindy === 'sent' ? ' · sent to Lindy' : n.delivered?.lindy === 'failed' ? ' · Lindy failed' : ''}${S.eve.status?.lindy?.outbound && n.delivered?.lindy !== 'sent' ? ` · <button type="button" class="mini" data-eve-send="${esc(n.id)}">Send to Lindy</button>` : ''}</span></div>`).join('') || '<div class="empty" style="padding:0">Nothing yet. Bookings, deadlines and prospect replies appear here.</div>';
   const types = Object.keys(TYPE_LABEL);
   $('#eve-types').innerHTML = `<button type="button" data-et="" aria-pressed="${!S.eve.type}">All</button>` + types.map((t) => `<button type="button" data-et="${t}" aria-pressed="${S.eve.type === t}">${TYPE_LABEL[t]}</button>`).join('');
   const ents = S.live ? S.eve.entities : S.eve.entities.filter((e) => (!S.eve.type || e.type === S.eve.type) && (!S.eve.q || e.name.toLowerCase().includes(S.eve.q.toLowerCase())));
@@ -2174,7 +2191,8 @@ function renderEveSide() {
     ${e.facts?.length ? `<ul>${e.facts.slice(-3).map((f) => `<li>${esc(f.text)}</li>`).join('')}</ul>` : ''}
     ${e.type === 'deadline' && e.status === 'open' ? `<div class="form-row"><button type="button" class="mini" data-done="${esc(e.id)}">Mark done</button></div>` : ''}</div>`).join('') || '<div class="empty" style="padding:0">No memories match.</div>';
   const st = S.eve.status;
-  $('#eve-watch').innerHTML = st ? `<div class="kv"><span>Deadline checks</span><span>every minute (7 days, 1 day, due, overdue)</span><span>Inbound events</span><span>${st.webhook.secretConfigured ? `POST ${esc(S.base || location.origin)}${esc(st.webhook.path)}` : 'add ASSISTANT_WEBHOOK_SECRET under Environment'}</span><span>Alerts to Lindy</span><span>${st.lindy.outbound ? 'on' : 'add LINDY_WEBHOOK_URL'}</span></div>
+  $('#eve-watch').innerHTML = st ? `<div class="kv"><span>Deadline checks</span><span>when you open EVE or click Check now (7 days, 1 day, due, overdue)${st.watch?.lastRun ? ` · last ${when(st.watch.lastRun.at)}` : ''}</span><span>Inbound events</span><span>${st.webhook.secretConfigured ? `POST ${esc(S.base || location.origin)}${esc(st.webhook.path)}` : 'add ASSISTANT_WEBHOOK_SECRET under Environment'}</span><span>Alerts to Lindy</span><span>${st.lindy.outbound ? 'you send each one' : 'add LINDY_WEBHOOK_URL'}</span></div>
+    <div class="form-row" style="margin-top:8px"><button type="button" class="btn" data-eve-check>Check now</button></div>
     <pre class="codeout" style="margin-top:8px">// Zapier, Make, Lindy or Calendly → EVE
 POST ${esc(S.base || 'http://localhost:3001')}/assistant/events
 Authorization: Bearer &lt;ASSISTANT_WEBHOOK_SECRET&gt;
@@ -2182,6 +2200,22 @@ Authorization: Bearer &lt;ASSISTANT_WEBHOOK_SECRET&gt;
   "name": "Marco Ruiz", "start": "2026-12-01T10:00:00Z" }
 // also: email.reply, prospect.reply, deadline.set, note</pre>` : '';
 }
+document.addEventListener('click', async (e) => {
+  const send = e.target.closest('[data-eve-send]'), chk = e.target.closest('[data-eve-check]');
+  if (!send && !chk) return;
+  if (!needLive(send ? 'Sending to Lindy' : 'Checking deadlines')) return;
+  try {
+    if (send) {
+      if (!confirm('Send this notification to your Lindy agent? This calls an outside service.')) return;
+      const n = await api(`${EVE}/notifications/${send.dataset.eveSend}/send`, { method: 'POST', body: {} });
+      toast(n.delivered?.lindy === 'sent' ? 'Sent to Lindy' : 'Lindy did not accept it', n.delivered?.lindy !== 'sent');
+    } else {
+      const r = await api(EVE + '/check', { method: 'POST', body: {} });
+      toast(r.fired ? `${r.fired} new reminder${r.fired > 1 ? 's' : ''}` : 'Nothing new');
+    }
+    await loadEve();
+  } catch (err) { toast(err.message, true); }
+});
 $('#eve-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const msg = $('#eve-in').value.trim(); if (!msg || S.eve.sending) return;
@@ -2460,7 +2494,7 @@ S.jobs = { list: [], triggers: [], sel: null, job: null, poll: null, webhookSecr
 function jobsExample() {
   const now = Date.now();
   const t = (id, agent, command, status, summary, extra = {}) => ({ id, agent, command, status, purpose: '', dependsOn: [], action: false, report: summary ? { summary } : undefined, ...extra });
-  const job = { id: 'job_example', title: 'Prospect follow-up: Dana Lee replied', input: 'Dana Lee replied. Recall what EVE knows, summarize the relationship, draft a reply and a next step.', source: { type: 'trigger', name: 'prospect-reply' }, status: 'awaiting_approval', autoApprove: false, createdAt: now - 240000, updatedAt: now - 60000,
+  const job = { id: 'job_example', title: 'Prospect follow-up: Dana Lee replied', input: 'Dana Lee replied. Recall what EVE knows, summarize the relationship, draft a reply and a next step.', source: { type: 'trigger', name: 'prospect-reply' }, status: 'awaiting_approval', createdAt: now - 240000, updatedAt: now - 60000,
     plan: { summary: 'Recall the prospect, research her firm, draft a reply, then send it through Lindy after approval.', source: 'llm', model: 'anthropic:claude-opus-5-5' },
     tasks: [
       t('t1', 'EVE', 'recall', 'done', 'Dana Lee, Brightline Capital (dana@brightline.capital). Prospect since Nov 12; replied to the intro email today. No open deals.'),
@@ -2472,51 +2506,62 @@ function jobsExample() {
   return {
     list: [job, { id: 'job_ex2', title: 'Respond to incident: Credential-exfiltration instructions reached GATEWAY', status: 'done', source: { type: 'trigger', name: 'security-incident' }, createdAt: now - 3600000, updatedAt: now - 3400000, tasks: [{}, {}, {}] }],
     job,
-    triggers: [{ id: 'security-incident', label: 'Security incident (high or critical)', description: 'Threat response opened a serious incident', enabled: true, autoRun: true }, { id: 'prospect-reply', label: 'Prospect replied', description: 'EVE matched an inbound reply to a prospect', enabled: true, autoRun: true }, { id: 'lead-scan', label: 'Scheduled lead scan', description: "ARIA's hourly scan found leads", enabled: true, autoRun: false }],
+    triggers: [{ id: 'security-incident', label: 'Security incident (high or critical)', description: 'Threat response opened a serious incident', enabled: true }, { id: 'prospect-reply', label: 'Prospect replied', description: 'EVE matched an inbound reply to a prospect', enabled: true }, { id: 'lead-scan', label: 'Lead scan routine', description: "You ran ARIA's lead scan", enabled: true }],
+    routines: { jobs: [{ name: 'aria-lead-scan', agent: 'ARIA', description: 'Search for FSBO, distressed and motivated-seller leads', runCount: 1, lastRunAt: now - 7200000 }, { name: 'mesh-cve-scan', agent: 'MESH', description: 'Scan for critical and high CVEs', runCount: 0 }, { name: 'infra-cost-scan', agent: 'INFRA', description: 'Look for infrastructure cost savings', runCount: 0 }] },
   };
 }
 async function loadJobs() {
-  if (!S.live) { const ex = jobsExample(); S.jobs.list = ex.list; S.jobs.triggers = ex.triggers; S.jobs.sel = S.jobs.sel || ex.job.id; S.jobs.job = ex.job; renderJobs(); return; }
+  if (!S.live) { const ex = jobsExample(); S.jobs.list = ex.list; S.jobs.triggers = ex.triggers; S.jobs.routines = ex.routines; S.jobs.sel = S.jobs.sel || ex.job.id; S.jobs.job = ex.job; renderJobs(); return; }
   try {
     const d = await api(JOB);
     S.jobs.list = d.jobs; S.jobs.triggers = d.triggers; S.jobs.webhookSecretSet = d.webhookSecretSet;
+    S.jobs.routines = await api('/ide/api/routines').catch(() => S.jobs.routines);
     if (!S.jobs.sel && d.jobs[0]) S.jobs.sel = d.jobs[0].id;
-    S.jobs.job = S.jobs.sel && S.jobs.sel !== 'new' ? await api(`${JOB}/${S.jobs.sel}`).catch(() => null) : null;
+    S.jobs.job = S.jobs.sel && !['new', 'triggers', 'routines'].includes(S.jobs.sel) ? await api(`${JOB}/${S.jobs.sel}`).catch(() => null) : null;
+    // The list and the selected job are fetched separately; keep the list in step with the newer detail.
+    const li = S.jobs.job && S.jobs.list.find((x) => x.id === S.jobs.job.id); if (li) li.status = S.jobs.job.status;
     renderJobs(); jobsBadge();
     clearInterval(S.jobs.poll);
     if (d.jobs.some((j) => ['planning', 'running'].includes(j.status))) S.jobs.poll = setInterval(() => { if (S.surface === 'jobs') loadJobs(); else clearInterval(S.jobs.poll); }, 1500);
   } catch (err) { toast('Could not load jobs: ' + err.message, true); }
 }
 function jobsBadge() {
-  const waiting = S.jobs.list.filter((j) => j.status === 'awaiting_approval' || j.status === 'awaiting_start').length;
+  const waiting = S.jobs.list.filter((j) => ['awaiting_approval', 'awaiting_start', 'awaiting_plan_approval'].includes(j.status)).length;
   $('#jobs-count').hidden = !waiting; $('#jobs-count').textContent = waiting;
 }
-const JSTAT = { done: 'ok', running: 'medium', planning: 'medium', awaiting_approval: 'high', awaiting_start: 'high', failed: 'fail', cancelled: 'low', pending: 'low', skipped: 'low', rejected: 'low' };
+const JSTAT = { done: 'ok', running: 'medium', planning: 'medium', awaiting_approval: 'high', awaiting_start: 'high', awaiting_plan_approval: 'high', failed: 'fail', cancelled: 'low', pending: 'low', skipped: 'low', rejected: 'low' };
 function renderJobs() {
-  $('#job-nav').innerHTML = `<button type="button" data-job="new" aria-pressed="${S.jobs.sel === 'new'}">+ New job</button><button type="button" data-job="triggers" aria-pressed="${S.jobs.sel === 'triggers'}">Automatic triggers</button>` +
-    S.jobs.list.map((j) => `<button type="button" data-job="${esc(j.id)}" aria-pressed="${S.jobs.sel === j.id}" title="${esc(j.title)}"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(j.title)}</span><span class="sev ${JSTAT[j.status] || 'low'}">${esc(j.status.replace('_', ' '))}</span></button>`).join('');
+  $('#job-nav').innerHTML = `<button type="button" data-job="new" aria-pressed="${S.jobs.sel === 'new'}">+ New job</button><button type="button" data-job="triggers" aria-pressed="${S.jobs.sel === 'triggers'}">Triggers</button><button type="button" data-job="routines" aria-pressed="${S.jobs.sel === 'routines'}">Routines</button>` +
+    S.jobs.list.map((j) => `<button type="button" data-job="${esc(j.id)}" aria-pressed="${S.jobs.sel === j.id}" title="${esc(j.title)}"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(j.title)}</span><span class="sev ${JSTAT[j.status] || 'low'}">${esc(j.status.replace(/_/g, ' '))}</span></button>`).join('');
   const body = $('#job-body');
-  if (S.jobs.sel === 'new' || (!S.jobs.job && S.jobs.sel !== 'triggers')) {
-    body.innerHTML = `<div class="pane">${demoNote()}<div><h2>Give TON a job</h2><p class="sub">Describe the outcome you want. TON, the head orchestrator, picks the agents and subagents for it, runs them automatically in the right order (in parallel where it can), and each one reports back to TON, which writes the final report. Anything that spends money, deploys, sends messages or changes records waits for your approval unless you allow it below.</p></div>
+  if (S.jobs.sel === 'new' || (!S.jobs.job && !['triggers', 'routines'].includes(S.jobs.sel))) {
+    body.innerHTML = `<div class="pane">${demoNote()}<div><h2>Give TON a job</h2><p class="sub">Describe the outcome you want. TON, the head orchestrator, picks the agents and subagents for it, and shows you the plan. Nothing runs until you approve it. Approved tasks run in order (in parallel where they can) and report back to TON, which writes the final report. Anything that spends money, deploys, sends messages or changes records also waits for its own approval.</p></div>
       <textarea id="job-in" rows="5" placeholder="e.g. Find motivated sellers in 75201, check each property's comps and zoning, and draft a first message for the top five"></textarea>
-      <div class="form-row"><label class="check"><input type="checkbox" id="job-auto"> Run approval-needing actions without asking</label><span class="grow"></span><button type="button" class="btn primary" data-jact="create">Start job</button></div>
-      <div class="pol"><span class="l">Jobs from other systems</span><span class="h">${S.jobs.webhookSecretSet ? 'Webhook is on.' : 'Set JOBS_WEBHOOK_SECRET under Environment to turn the webhook on.'} Webhook jobs never auto-approve actions.</span><pre class="codeout">POST ${esc(S.base || 'http://localhost:3001')}/jobs
+      <div class="form-row"><span class="grow"></span><button type="button" class="btn primary" data-jact="create">Plan job</button></div>
+      <div class="pol"><span class="l">Jobs from other systems</span><span class="h">${S.jobs.webhookSecretSet ? 'Webhook is on.' : 'Set JOBS_WEBHOOK_SECRET under Environment to turn the webhook on.'} Webhook and Lindy jobs wait in this list until you start them.</span><pre class="codeout">POST ${esc(S.base || 'http://localhost:3001')}/jobs
 Authorization: Bearer &lt;JOBS_WEBHOOK_SECRET&gt;
 { "title": "Weekly portfolio review", "input": "Review rental yields across ..." }</pre></div></div>`;
     return;
   }
   if (S.jobs.sel === 'triggers') {
-    body.innerHTML = `<div class="pane">${demoNote()}<div><h2>Automatic triggers</h2><p class="sub">Events that start jobs on their own. With “Start automatically” off, the job is created and waits for you to start it. Repeated events are de-duplicated for 30 minutes and at most 20 automatic jobs start per hour.</p></div>
-      <div class="list">${S.jobs.triggers.map((t) => `<div class="item"><span class="sev ${t.enabled ? (t.autoRun ? 'ok' : 'medium') : 'low'}">${t.enabled ? (t.autoRun ? 'auto' : 'queue') : 'off'}</span><span class="t">${esc(t.label)}</span><span class="form-row" style="justify-content:flex-end"><label class="check"><input type="checkbox" data-trig="${esc(t.id)}" data-field="enabled"${t.enabled ? ' checked' : ''}> On</label><label class="check"><input type="checkbox" data-trig="${esc(t.id)}" data-field="autoRun"${t.autoRun ? ' checked' : ''}${t.enabled ? '' : ' disabled'}> Start automatically</label></span><span class="d">${esc(t.description)}</span></div>`).join('')}</div></div>`;
+    body.innerHTML = `<div class="pane">${demoNote()}<div><h2>Triggers</h2><p class="sub">Events that file a job in this list. A trigger never runs anything: you start the job, approve TON's plan, and approve any actions. Repeated events are de-duplicated for 30 minutes, and at most 20 jobs are filed per hour.</p></div>
+      <div class="list">${S.jobs.triggers.map((t) => `<div class="item"><span class="sev ${t.enabled ? 'medium' : 'low'}">${t.enabled ? 'files a job' : 'off'}</span><span class="t">${esc(t.label)}</span><span class="form-row" style="justify-content:flex-end"><label class="check"><input type="checkbox" data-trig="${esc(t.id)}" data-field="enabled"${t.enabled ? ' checked' : ''}> On</label></span><span class="d">${esc(t.description)}</span></div>`).join('')}</div></div>`;
+    return;
+  }
+  if (S.jobs.sel === 'routines') {
+    const rs = S.jobs.routines?.jobs || [];
+    body.innerHTML = `<div class="pane">${demoNote()}<div><h2>Routines</h2><p class="sub">Agent checks you run on demand. Nothing runs on a schedule or in the background; each run starts when you click Run.</p></div>
+      <div class="list">${rs.map((r) => `<div class="item"><span class="sev ${r.lastError ? 'fail' : r.runCount ? 'ok' : 'low'}">${esc(r.agent)}</span><span class="t">${esc(r.name)}</span><span class="form-row" style="justify-content:flex-end"><button type="button" class="btn" data-routine="${esc(r.name)}">Run</button></span><span class="d">${esc(r.description)}${r.lastRunAt ? ` · last run ${when(r.lastRunAt)}` : ''}${r.lastError ? ` · ${esc(r.lastError)}` : ''}</span></div>`).join('') || '<div class="empty" style="padding:0">No routines.</div>'}</div></div>`;
     return;
   }
   const j = S.jobs.job;
   const waiting = j.tasks.filter((t) => t.status === 'awaiting_approval');
   body.innerHTML = `<div class="pane">${demoNote()}
-    <div><h2>${esc(j.title)} <span class="sev ${JSTAT[j.status] || 'low'}">${esc(j.status.replace('_', ' '))}</span></h2>
-    <p class="sub">${j.source.type === 'trigger' ? `Started automatically by the ${esc(j.source.name)} trigger` : j.source.type === 'webhook' ? `Received by webhook (${esc(j.source.name || '')})` : 'Started manually'} · ${when(j.createdAt)}${j.plan ? ` · planned by ${j.plan.source === 'llm' ? esc(j.plan.model || 'a model') : 'keyword rules'}` : ''}</p></div>
+    <div><h2>${esc(j.title)} <span class="sev ${JSTAT[j.status] || 'low'}">${esc(j.status.replace(/_/g, ' '))}</span></h2>
+    <p class="sub">${j.source.type === 'trigger' ? `Filed by the ${esc(j.source.name)} trigger` : j.source.type === 'webhook' ? `Received by webhook (${esc(j.source.name || '')})` : 'Created by you'} · ${when(j.createdAt)}${j.plan ? ` · planned by ${j.plan.source === 'llm' ? esc(j.plan.model || 'a model') : 'keyword rules'}` : ''}</p></div>
     ${j.plan?.note ? `<div class="callout">${esc(j.plan.note)}</div>` : ''}
-    ${j.status === 'awaiting_start' ? `<div class="form-row"><button type="button" class="btn primary" data-jact="start">Start job</button><span class="sub">This trigger queues jobs for you to start.</span></div>` : ''}
+    ${j.status === 'awaiting_start' ? `<div class="callout"><b>Waiting for you to start it.</b> Starting asks TON to plan the job; you approve the plan before anything runs.<div class="form-row" style="margin-top:8px"><button type="button" class="btn primary" data-jact="start">Start planning</button></div></div>` : ''}
+    ${j.status === 'awaiting_plan_approval' ? `<div class="callout"><b>Approve TON's plan to run it.</b> Read-only tasks run after you approve; actions still ask again.<div class="form-row" style="margin-top:8px"><button type="button" class="btn accept" data-jact="plan-ok">Approve plan and run</button><button type="button" class="btn danger" data-jact="plan-no">Reject plan</button></div></div>` : ''}
     ${waiting.length ? `<div class="callout"><b>${waiting.length} action${waiting.length > 1 ? 's' : ''} need${waiting.length > 1 ? '' : 's'} your approval.</b> Review the parameters below.<div class="form-row" style="margin-top:8px"><button type="button" class="btn accept" data-jact="approve-all">Approve all</button><button type="button" class="btn danger" data-jact="reject-all">Reject all</button></div></div>` : ''}
     <div><h3>Request</h3><div class="summary">${esc(j.input)}</div></div>
     ${j.plan ? `<div><h3>Plan · ${j.tasks.length} task${j.tasks.length === 1 ? '' : 's'}</h3><p class="sub" style="margin-bottom:8px">${esc(j.plan.summary)}</p><div class="list">${j.tasks.map((t) => `<div class="pol" style="gap:6px"><div class="form-row"><span class="sev ${JSTAT[t.status] || 'low'}">${esc(t.status.replace('_', ' '))}</span><span class="l" style="font:600 12px var(--font-code)">${esc(t.id)} · ${t.agent === 'SUBAGENT' ? `subagent · ${esc(t.role)}` : `${esc(t.agent)}.${esc(t.command)}`}</span>${t.action ? '<span class="sev high">action</span>' : ''}${t.dependsOn.length ? `<span class="h">after ${esc(t.dependsOn.join(', '))}</span>` : ''}<span class="grow"></span>${t.endedAt && t.startedAt ? `<span class="h" style="font:11px var(--font-code)">${secs(t.endedAt - t.startedAt)}</span>` : ''}</div>
@@ -2524,26 +2569,30 @@ Authorization: Bearer &lt;JOBS_WEBHOOK_SECRET&gt;
       ${t.agent === 'SUBAGENT' && t.instructions ? `<span class="h" style="font-style:italic">${esc(t.instructions.slice(0, 300))}</span>` : ''}
       ${t.status === 'awaiting_approval' ? `<pre class="codeout">${esc(JSON.stringify(t.params ?? {}, null, 2))}</pre><div class="form-row"><button type="button" class="btn accept" data-task-ok="${esc(t.id)}">Approve</button><button type="button" class="btn danger" data-task-no="${esc(t.id)}">Reject</button></div>` : ''}
       ${t.report ? `<div class="summary" style="font-size:12.5px;border-left:2px solid var(--line);padding-left:10px">${esc(t.report.summary)}</div>${t.report.model ? `<span class="h" style="font:10.5px var(--font-code)">${esc(t.report.model)}</span>` : ''}` : ''}
-      ${t.error ? `<span class="h" style="color:#ffb3b9">${esc(t.error)}</span>` : ''}</div>`).join('')}</div></div>` : '<div class="route-out">TON is planning…</div>'}
+      ${t.error ? `<span class="h" style="color:#ffb3b9">${esc(t.error)}</span>` : ''}</div>`).join('')}</div></div>` : j.status === 'planning' ? '<div class="route-out">TON is planning…</div>' : ''}
     ${j.reports.length ? `<div><h3>Reports to TON</h3><ul class="timeline">${j.reports.map((r) => `<li><span class="t">${clock(r.at)}</span><span class="k">→</span><span class="x">${esc(r.from)} (${esc(r.taskId)}): ${esc(r.summary.slice(0, 160))}</span></li>`).join('')}</ul></div>` : ''}
     ${j.final ? `<div class="verdict"><div class="m">TON's final report${j.final.model ? ` · ${esc(j.final.model)}` : ''}</div><div class="tx">${esc(j.final.text)}</div></div>` : ''}
     ${j.error ? `<div class="callout err">${esc(j.error)}</div>` : ''}
-    <div class="form-row">${['planning', 'running', 'awaiting_approval', 'awaiting_start'].includes(j.status) ? '<button type="button" class="btn danger" data-jact="cancel">Cancel job</button>' : '<button type="button" class="btn" data-jact="delete">Delete</button>'}</div></div>`;
+    <div class="form-row">${['planning', 'running', 'awaiting_approval', 'awaiting_start', 'awaiting_plan_approval'].includes(j.status) ? '<button type="button" class="btn danger" data-jact="cancel">Cancel job</button>' : '<button type="button" class="btn" data-jact="delete">Delete</button>'}</div></div>`;
 }
 $('#job-nav').addEventListener('click', async (e) => {
   const b = e.target.closest('[data-job]'); if (!b) return;
   S.jobs.sel = b.dataset.job;
-  if (S.live && !['new', 'triggers'].includes(S.jobs.sel)) S.jobs.job = await api(`${JOB}/${S.jobs.sel}`).catch(() => null);
+  if (S.live && S.jobs.sel === 'routines') S.jobs.routines = await api('/ide/api/routines').catch(() => S.jobs.routines);
+  if (S.live && !['new', 'triggers', 'routines'].includes(S.jobs.sel)) S.jobs.job = await api(`${JOB}/${S.jobs.sel}`).catch(() => null);
   renderJobs();
 });
 $('#job-body').addEventListener('click', async (e) => {
   const act = e.target.closest('[data-jact]')?.dataset.jact;
-  const ok = e.target.closest('[data-task-ok]'), no = e.target.closest('[data-task-no]');
-  if (!act && !ok && !no) return;
+  const ok = e.target.closest('[data-task-ok]'), no = e.target.closest('[data-task-no]'), rt = e.target.closest('[data-routine]');
+  if (!act && !ok && !no && !rt) return;
   if (!needLive('Running jobs')) return;
   const id = S.jobs.job?.id;
   try {
-    if (act === 'create') { const j = await api(JOB, { method: 'POST', body: { input: $('#job-in').value, autoApprove: $('#job-auto').checked } }); S.jobs.sel = j.id; toast('Job started. TON is planning it.'); }
+    if (rt) { rt.disabled = true; const r = await api(`/ide/api/routines/${rt.dataset.routine}/run`, { method: 'POST', body: {} }); toast(r.ok ? `${r.name} finished` : `${r.name}: ${r.error}`, !r.ok); S.jobs.routines = await api('/ide/api/routines'); }
+    else if (act === 'create') { const j = await api(JOB, { method: 'POST', body: { input: $('#job-in').value } }); S.jobs.sel = j.id; toast('TON is planning it. Approve the plan to run it.'); }
+    else if (act === 'plan-ok') await api(`${JOB}/${id}/plan/approve`, { method: 'POST', body: {} });
+    else if (act === 'plan-no') await api(`${JOB}/${id}/plan/reject`, { method: 'POST', body: {} });
     else if (act === 'start') await api(`${JOB}/${id}/start`, { method: 'POST', body: {} });
     else if (act === 'approve-all') await api(`${JOB}/${id}/approve`, { method: 'POST', body: { taskId: 'all' } });
     else if (act === 'reject-all') await api(`${JOB}/${id}/reject`, { method: 'POST', body: { taskId: 'all' } });
@@ -2559,7 +2608,142 @@ $('#job-body').addEventListener('change', async (e) => {
   if (!needLive('Changing triggers')) { c.checked = !c.checked; return; }
   try { await api(`${JOB}/triggers/${c.dataset.trig}`, { method: 'PUT', body: { [c.dataset.field]: c.checked } }); await loadJobs(); } catch (err) { toast(err.message, true); }
 });
-setInterval(() => { if (S.live && S.surface !== 'jobs') api(JOB + '?limit=50').then((d) => { S.jobs.list = d.jobs; jobsBadge(); }).catch(() => {}); }, 20_000);
+
+/* ── Connect: your apps, local models, Obsidian. Apps run only as local processes you start. ── */
+const APPS = '/ide/api/apps';
+const ORIGIN_LABEL = { claude: 'Claude', 'ai-studio': 'Google AI Studio', perplexity: 'Perplexity', antigravity: 'Antigravity', other: 'Other' };
+S.con = { view: 'overview', apps: [], sel: null, app: null, importType: 'github', poll: null, noteQ: '', notes: [], note: null, overview: null };
+function conExample() {
+  const now = Date.now();
+  return {
+    overview: { models: [{ id: 'anthropic', label: 'Anthropic Claude', configured: true, keyEnv: 'ANTHROPIC_API_KEY', models: 3 }, { id: 'google', label: 'Google Gemini (AI Studio)', configured: true, keyEnv: 'GEMINI_API_KEY', models: 3 }, { id: 'perplexity', label: 'Perplexity Sonar', configured: false, keyEnv: 'PERPLEXITY_API_KEY', models: 3 }, { id: 'lmstudio', label: 'LM Studio (local)', configured: true, local: true, models: 2 }, { id: 'ollama', label: 'Ollama (local)', configured: false, local: true, models: 1 }],
+      obsidian: { configured: true, root: '/Users/you/Vault', notes: 842, tags: 117 }, apps: 3 },
+    apps: [
+      { id: 'app_ex1', name: 'gemini-listing-writer', origin: 'ai-studio', source: { type: 'zip', ref: 'listing-writer.zip' }, stack: { kind: 'vite', detail: 'Vite 6 + React', envKeys: ['GEMINI_API_KEY'] }, status: 'running', url: 'http://localhost:51234', createdAt: now - 3600000, managed: true, logs: [{ t: now - 60000, level: 'info', msg: 'Starting: npx vite --port 51234 --host 127.0.0.1' }, { t: now - 50000, level: 'info', msg: 'VITE v6.0.5  ready in 912 ms' }, { t: now - 49000, level: 'info', msg: 'Ready at http://localhost:51234' }] },
+      { id: 'app_ex2', name: 'deal-analyzer', origin: 'claude', source: { type: 'folder', ref: '/Users/you/Projects/deal-analyzer' }, stack: { kind: 'jsx-artifact', detail: 'Single React component (Claude artifact)', envKeys: [] }, status: 'stopped', createdAt: now - 86400000, managed: false, logs: [] },
+      { id: 'app_ex3', name: 'market-research-bot', origin: 'perplexity', source: { type: 'github', ref: 'https://github.com/you/market-research-bot' }, stack: { kind: 'python', detail: 'Python (streamlit)', envKeys: ['PERPLEXITY_API_KEY'] }, status: 'stopped', createdAt: now - 172800000, managed: true, logs: [] },
+    ],
+  };
+}
+function conGo(v) { S.con.view = v; renderConnect(); }
+$('#con-nav').addEventListener('click', (e) => { const b = e.target.closest('[data-cv]'); if (b) conGo(b.dataset.cv); });
+async function renderConnect() {
+  $$('#con-nav [data-cv]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.cv === S.con.view)));
+  const body = $('#con-body'); const v = S.con.view;
+  try {
+    const html = await ({ overview: conOverview, apps: conApps, obsidian: conObsidian })[v]();
+    if (S.con.view === v) body.innerHTML = `<div class="pane">${html}</div>`;
+    if (v === 'apps') scheduleAppPoll();
+  } catch (err) { body.innerHTML = `<div class="pane"><div class="callout err">${esc(err.message)}</div></div>`; }
+}
+async function conOverview() {
+  const d = S.live ? await api('/ide/api/connections') : conExample().overview;
+  return `${demoNote()}
+    <div><h2>Connect your tools</h2><p class="sub">Bring apps built in Claude, Google AI Studio, Perplexity and Antigravity into the IDE and run them, use LM Studio, Perplexity and Gemini as models, and give agents your Obsidian notes. Apps run only as local processes on this computer, and only when you click Run: no containers, virtual machines or cloud servers.</p></div>
+    <div><h3>Models</h3><div class="pol-grid">${d.models.map((m) => `<div class="pol"><div class="form-row"><span class="l">${esc(m.label)}</span><span class="grow"></span><span class="sev ${m.configured ? 'ok' : 'low'}">${m.configured ? (m.local ? 'running' : 'connected') : m.local ? 'not running' : 'needs key'}</span></div><span class="h">${m.local ? (m.id === 'lmstudio' ? 'Start the local server in LM Studio (Developer → Start Server, port 1234). Loaded models appear automatically.' : 'Run ollama serve. Models appear automatically.') : `${esc(m.keyEnv)}${m.configured ? ` · ${m.models} models` : ''}`}</span>${!m.configured && m.keyEnv ? `<button type="button" class="mini" data-addkey="${esc(m.keyEnv)}" style="align-self:flex-start">Add key</button>` : ''}</div>`).join('')}</div></div>
+    <div class="two"><div class="pol"><span class="l">Obsidian</span>${d.obsidian.configured ? `<span class="sev ${d.obsidian.error ? 'fail' : 'ok'}" style="align-self:flex-start">${d.obsidian.error ? 'error' : 'connected'}</span><span class="h">${esc(d.obsidian.error || `${d.obsidian.notes} notes · ${d.obsidian.tags} tags in ${d.obsidian.root}`)}</span>` : '<span class="sev low" style="align-self:flex-start">not connected</span><span class="h">Set OBSIDIAN_VAULT_PATH to your vault folder. Agents get search_notes and read_note, and EVE reads relevant notes.</span><button type="button" class="mini" data-addkey="OBSIDIAN_VAULT_PATH" style="align-self:flex-start">Set vault path</button>'}</div></div>
+    <div class="form-row"><button type="button" class="btn primary" data-cgo="apps">Import an app</button><button type="button" class="btn" data-cgo="obsidian">Search notes</button></div>`;
+}
+async function loadApps() {
+  if (!S.live) { const ex = conExample(); S.con.apps = ex.apps; S.con.app = ex.apps.find((a) => a.id === S.con.sel) || ex.apps[0]; S.con.sel = S.con.app.id; return; }
+  const d = await api(APPS);
+  S.con.apps = d.apps;
+  if (S.con.sel && S.con.sel !== 'import') S.con.app = await api(`${APPS}/${S.con.sel}`).catch(() => null);
+  else if (!S.con.sel && d.apps[0]) { S.con.sel = d.apps[0].id; S.con.app = await api(`${APPS}/${S.con.sel}`).catch(() => null); }
+}
+async function conApps() {
+  await loadApps();
+  const list = `<div class="list">${S.con.apps.map((a) => `<div class="item click${a.id === S.con.sel ? ' sel' : ''}" data-app="${esc(a.id)}"><span class="sev ${a.status === 'running' ? 'ok' : a.status === 'error' ? 'fail' : ['installing', 'starting'].includes(a.status) ? 'medium' : 'low'}">${esc(a.status)}</span><span class="t">${esc(a.name)}</span><span class="x">${esc(ORIGIN_LABEL[a.origin] || a.origin)} · ${esc(a.stack.detail)}</span></div>`).join('') || '<div class="empty" style="padding:0">No apps yet.</div>'}<button type="button" class="btn" data-app="import" style="align-self:flex-start">+ Import an app</button></div>`;
+  let detail = '';
+  if (S.con.sel === 'import' || !S.con.app) {
+    const t = S.con.importType;
+    detail = `<div class="pol"><span class="l">Import an app</span>
+      <div class="seg" role="group" id="imp-type">${[['github', 'GitHub'], ['zip', 'Zip file'], ['folder', 'Folder'], ['link', 'Link']].map(([k, l]) => `<button type="button" data-it="${k}" aria-pressed="${t === k}">${l}</button>`).join('')}</div>
+      ${t === 'github' ? '<div class="form-row"><input id="imp-url" placeholder="https://github.com/you/your-app" style="flex:1" aria-label="Repository URL"></div><span class="h">AI Studio: use Save to GitHub. Antigravity and Claude Code projects: push to GitHub. Private repositories use your git credentials on this machine.</span>' : ''}
+      ${t === 'zip' ? '<div class="form-row"><input type="file" id="imp-zip" accept=".zip,application/zip" aria-label="Zip file"></div><span class="h">AI Studio: Download app. Claude artifacts: download the file and zip it (a single .jsx or .html works).</span>' : ''}
+      ${t === 'folder' ? '<div class="form-row"><input id="imp-path" placeholder="/Users/you/Projects/my-app" style="flex:1" aria-label="Folder path"></div><span class="h">A folder on the computer running neural-link. It runs in place; nothing is copied.</span>' : ''}
+      ${t === 'link' ? '<div class="form-row"><input id="imp-url" placeholder="Paste a Claude artifact, AI Studio or Perplexity link" style="flex:1" aria-label="Link"></div><span class="h">Published links cannot be downloaded from a server; the IDE tells you how to export each kind. GitHub links import directly.</span>' : ''}
+      <div class="form-row"><label class="check">Built with <select class="sel" id="imp-origin" style="width:auto"><option value="">Detect automatically</option>${Object.entries(ORIGIN_LABEL).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></label><input id="imp-name" placeholder="Name (optional)" style="flex:1;min-width:140px" aria-label="Name"><button type="button" class="btn primary" data-ca="import">Import</button></div>
+      <span class="h">Imported apps are code from outside this platform. They run only when you click Run, as a local process on this computer, and stop when you click Stop or close the IDE server.</span></div>`;
+  } else {
+    const a = S.con.app;
+    const busy = ['installing', 'starting', 'running'].includes(a.status);
+    detail = `<div class="pol"><div class="form-row"><span class="l" style="font-size:15px">${esc(a.name)}</span><span class="sev ${a.status === 'running' ? 'ok' : a.status === 'error' ? 'fail' : busy ? 'medium' : 'low'}">${esc(a.status)}</span><span class="grow"></span>
+        ${busy ? '<button type="button" class="btn danger" data-ca="stop">Stop</button>' : `<button type="button" class="btn primary" data-ca="run"${a.stack.kind === 'docker' ? ' disabled title="Dockerfile-only apps need containers, which are not used here"' : ''}>Run locally</button>`}</div>
+      <div class="kv"><span>Built with</span><span><select class="sel" id="app-origin" style="width:auto">${Object.entries(ORIGIN_LABEL).map(([k, l]) => `<option value="${k}"${a.origin === k ? ' selected' : ''}>${l}</option>`).join('')}</select></span><span>Stack</span><span>${esc(a.stack.detail)}</span><span>Source</span><span>${esc(a.source.type)} · ${esc(a.source.ref)}</span><span>Runs as</span><span>local process, started by you</span>${a.url ? `<span>URL</span><span><a href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.url)}</a></span>` : ''}</div>
+      ${a.error ? `<div class="callout err" style="margin:0">${esc(a.error)}</div>` : ''}
+      <div><span class="l" style="font-size:12px">API keys</span><span class="h"> · keys this app reads: ${a.stack.envKeys.length ? a.stack.envKeys.map((k) => `<code>${esc(k)}</code>${(a.envNames || []).includes(k) ? ' ✓' : ' <span style="color:var(--warn)">missing</span>'}`).join(', ') : 'none found'}. Gemini, Claude, OpenAI and Perplexity keys from Environment are passed automatically under the names the app uses.</span></div>
+      <div class="form-row"><input id="app-env-k" placeholder="EXTRA_VAR" style="width:180px" aria-label="Variable name"><input id="app-env-v" type="password" placeholder="value" style="flex:1" aria-label="Variable value"><button type="button" class="btn" data-ca="env">Add variable</button></div></div>
+      ${a.url && a.status === 'running' && S.live ? `<div class="preview" style="height:460px;border:1px solid var(--line);border-radius:10px;overflow:hidden"><div class="addr"><span class="bar">${esc(a.url)}</span><a href="${esc(a.url)}" target="_blank" rel="noopener">↗</a></div><iframe src="${esc(a.url)}" title="${esc(a.name)} preview"></iframe></div>` : ''}
+      <div><h3>Logs</h3><div class="logs" style="max-height:260px;border:1px solid var(--line);border-radius:8px" id="app-logs">${(a.logs || []).slice(-200).map((l) => `<div class="lg ${l.level}"><span class="t">${clock(l.t)}</span><span class="m">${esc(l.msg)}</span></div>`).join('') || '<div class="empty">No output yet.</div>'}</div></div>
+      <div class="form-row"><button type="button" class="btn" data-ca="redetect">Detect stack again</button><button type="button" class="btn danger" data-ca="delete">${a.managed ? 'Remove app and its copy' : 'Remove from IDE (folder stays)'}</button></div>`;
+  }
+  return `${demoNote()}<div><h2>Your apps</h2><p class="sub">Import apps you built with Claude, Google AI Studio, Perplexity or Antigravity and run them here with your keys.</p></div><div class="two" style="grid-template-columns:minmax(0,.8fr) minmax(0,1.4fr)">${list}<div>${detail}</div></div>`;
+}
+function scheduleAppPoll() {
+  clearInterval(S.con.poll);
+  if (!S.live || !S.con.app || !['installing', 'starting', 'running'].includes(S.con.app.status)) return;
+  S.con.poll = setInterval(async () => {
+    if (S.surface !== 'connect' || S.con.view !== 'apps') { clearInterval(S.con.poll); return; }
+    const a = await api(`${APPS}/${S.con.sel}`).catch(() => null);
+    if (!a) return;
+    const changed = a.status !== S.con.app.status || a.url !== S.con.app.url;
+    S.con.app = a;
+    if (changed) { renderConnect(); return; }
+    const el = $('#app-logs');
+    if (el) { const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 30; el.innerHTML = a.logs.slice(-200).map((l) => `<div class="lg ${l.level}"><span class="t">${clock(l.t)}</span><span class="m">${esc(l.msg)}</span></div>`).join(''); if (atBottom) el.scrollTop = el.scrollHeight; }
+  }, 1500);
+}
+async function conObsidian() {
+  const st = S.live ? await api('/ide/api/knowledge/obsidian') : { configured: true, root: '/Users/you/Vault', notes: 842, tags: 117 };
+  if (!st.configured) return `${demoNote()}<div><h2>Obsidian</h2><p class="sub">Set OBSIDIAN_VAULT_PATH under Environment to your vault's folder on the computer running neural-link. Agents then get search_notes and read_note tools, and EVE uses relevant notes when you talk to her. Access is read-only.</p></div><div class="form-row"><button type="button" class="btn primary" data-addkey="OBSIDIAN_VAULT_PATH">Set vault path</button></div>`;
+  const results = S.con.notes;
+  const n = S.con.note;
+  return `${demoNote()}<div><h2>Obsidian <span class="sev ${st.error ? 'fail' : 'ok'}">${st.error ? 'error' : `${st.notes} notes`}</span></h2><p class="sub">${esc(st.error || `${st.root} · ${st.tags} tags. Agents search and read these notes; nothing is written to your vault.`)}</p></div>
+    <div class="form-row"><input id="note-q" placeholder="Search notes (use #tag to filter)" value="${esc(S.con.noteQ)}" style="flex:1;max-width:480px" aria-label="Search notes"><button type="button" class="btn primary" data-ca="note-search">Search</button><button type="button" class="btn" data-ca="reindex">Re-index</button></div>
+    <div class="two"><div class="list">${results.map((r) => `<div class="item click${n && n.path === r.path ? ' sel' : ''}" data-note="${esc(r.path)}"><span class="sev low">${r.score}</span><span class="t">${esc(r.title)}</span><span class="x">${esc(r.path)}${r.tags.length ? ` · #${r.tags.slice(0, 4).map(esc).join(' #')}` : ''}</span><span class="d">${esc(r.snippet)}</span></div>`).join('') || (S.con.noteQ ? '<div class="empty" style="padding:0">No matching notes.</div>' : '')}</div>
+    <div>${n ? `<div class="pol"><span class="l" style="font-size:15px">${esc(n.title)}</span><span class="h">${esc(n.path)}${n.tags.length ? ` · #${n.tags.map(esc).join(' #')}` : ''}</span><pre class="codeout" style="max-height:480px">${esc(n.content).replace(/\[\[([^\]|#]+)(?:[#|][^\]]*)?\]\]/g, (m, t) => `<a href="#" data-wikilink="${esc(t)}">[[${esc(t)}]]</a>`)}</pre>${n.backlinks.length ? `<span class="h">Linked from: ${n.backlinks.map((b) => `<a href="#" data-note="${esc(b)}">${esc(b)}</a>`).join(', ')}</span>` : ''}</div>` : ''}</div></div>`;
+}
+$('#con-body').addEventListener('click', async (e) => {
+  const t = e.target;
+  const go = t.closest('[data-cgo]'); if (go) { conGo(go.dataset.cgo); return; }
+  const add = t.closest('[data-addkey]'); if (add) { openEnvFor(add.dataset.addkey); return; }
+  const ap = t.closest('[data-app]'); if (ap) { S.con.sel = ap.dataset.app; if (ap.dataset.app === 'import') S.con.app = null; renderConnect(); return; }
+  const it = t.closest('[data-it]'); if (it) { S.con.importType = it.dataset.it; renderConnect(); return; }
+  const wl = t.closest('[data-wikilink]'); if (wl) { e.preventDefault(); if (!S.live) return; const r = await api(`/ide/api/knowledge/obsidian/search?q=${encodeURIComponent(wl.dataset.wikilink)}&limit=1`).catch(() => []); if (r[0]) { S.con.note = await api(`/ide/api/knowledge/obsidian/note?path=${encodeURIComponent(r[0].path)}`); renderConnect(); } return; }
+  const nt = t.closest('[data-note]'); if (nt) { e.preventDefault(); if (!needLive('Reading notes')) return; try { S.con.note = await api(`/ide/api/knowledge/obsidian/note?path=${encodeURIComponent(nt.dataset.note)}`); renderConnect(); } catch (err) { toast(err.message, true); } return; }
+  const act = t.closest('[data-ca]')?.dataset.ca; if (!act) return;
+  if (!needLive('Connecting apps')) return;
+  const btn = t.closest('button'); if (btn) btn.disabled = true;
+  try {
+    const id = S.con.app?.id;
+    if (act === 'import') {
+      const body = { type: S.con.importType, origin: $('#imp-origin').value || undefined, name: $('#imp-name').value || undefined };
+      if (S.con.importType === 'github' || S.con.importType === 'link') body.url = $('#imp-url').value;
+      if (S.con.importType === 'folder') body.path = $('#imp-path').value;
+      if (S.con.importType === 'zip') {
+        const f = $('#imp-zip').files[0]; if (!f) throw new Error('Choose a zip file.');
+        const data = await new Promise((ok, fail) => { const r = new FileReader(); r.onload = () => ok(String(r.result).split(',')[1]); r.onerror = fail; r.readAsDataURL(f); });
+        body.zip = { name: f.name, data };
+      }
+      toast('Importing…');
+      const a = await api(`${APPS}/import`, { method: 'POST', body });
+      S.con.sel = a.id; toast(`Imported ${a.name}: ${a.stack.detail}`);
+    }
+    else if (act === 'run') await api(`${APPS}/${id}/run`, { method: 'POST', body: {} });
+    else if (act === 'stop') await api(`${APPS}/${id}/stop`, { method: 'POST', body: {} });
+    else if (act === 'redetect') await api(`${APPS}/${id}/redetect`, { method: 'POST', body: {} });
+    else if (act === 'env') { const k = $('#app-env-k').value.trim(); if (!k) throw new Error('Enter a variable name.'); const cur = {}; await api(`${APPS}/${id}/env`, { method: 'PUT', body: { vars: { ...cur, [k]: $('#app-env-v').value } } }); toast(`Saved ${k}. Restart the app to use it.`); }
+    else if (act === 'delete') { if (btn.dataset.confirm !== '1') { btn.dataset.confirm = '1'; btn.textContent = 'Click again to remove'; btn.disabled = false; return; } await api(`${APPS}/${id}`, { method: 'DELETE' }); S.con.sel = null; S.con.app = null; }
+    else if (act === 'note-search') { S.con.noteQ = $('#note-q').value; S.con.notes = await api(`/ide/api/knowledge/obsidian/search?q=${encodeURIComponent(S.con.noteQ)}&limit=15`); }
+    else if (act === 'reindex') { const s = await api('/ide/api/knowledge/obsidian/reindex', { method: 'POST', body: {} }); toast(`Indexed ${s.notes} notes`); }
+    await renderConnect();
+  } catch (err) { toast(err.message, true); if (btn) btn.disabled = false; }
+});
+$('#con-body').addEventListener('change', async (e) => {
+  if (e.target.id === 'app-origin' && S.live) { try { await api(`${APPS}/${S.con.app.id}`, { method: 'PUT', body: { origin: e.target.value } }); toast('Saved'); } catch (err) { toast(err.message, true); } }
+});
+$('#con-body').addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target.id === 'note-q') { e.preventDefault(); $('[data-ca="note-search"]').click(); } });
 
 /* ── Panel ── */
 function showPanel(name) {
@@ -2586,7 +2770,7 @@ const out = $('#term-out');
 function log(text, cls = '') { const d = document.createElement('div'); d.className = 'ln ' + cls; d.textContent = text; out.appendChild(d); $('#panel-body').scrollTop = $('#panel-body').scrollHeight; return d; }
 const logJSON = (o) => log(typeof o === 'string' ? o : JSON.stringify(o, null, 2));
 const HELP = [
-  ['job <description>', 'TON plans and runs agents and subagents for it automatically'],
+  ['job <description>', 'TON plans agents and subagents for it; you approve the plan before it runs'],
   ['task <prompt>', 'Start a coding agent task (shows in Agent Manager)'],
   ['ask <prompt>', 'MAESTRO routes the question to the best configured LLM'],
   ['models', 'List the models you can use'],
@@ -2647,7 +2831,7 @@ async function exec(line) {
   if (c === 'job') {
     if (!arg) { log('Describe the job.', 'err'); return; }
     if (!needLive('Jobs')) return;
-    try { const j = await api(JOB, { method: 'POST', body: { input: arg } }); log(`job ${j.id} started · TON is planning it · open the Jobs screen to follow it`, 'ok'); } catch (e) { log(e.message, 'err'); }
+    try { const j = await api(JOB, { method: 'POST', body: { input: arg } }); log(`job ${j.id} · TON is planning it · approve the plan in the Jobs screen to run it`, 'ok'); } catch (e) { log(e.message, 'err'); }
     return;
   }
   if (c === 'task') { const t = await startTask(arg, false); if (t) log(`started ${t.id} · follow it in Agent Manager`, 'ok'); return; }
@@ -2728,6 +2912,8 @@ function openPalette(mode = 'files') {
     { label: 'Open Engineering', k: '', run: () => setSurface('engineering') },
     { label: 'Open Harness and evals', k: '', run: () => setSurface('harness') },
     { label: 'Give TON a job', k: '', run: () => { S.jobs.sel = 'new'; setSurface('jobs'); } },
+    { label: 'Import an app', k: '', run: () => { S.con.sel = 'import'; setSurface('connect'); conGo('apps'); } },
+    { label: 'Search Obsidian notes', k: '', run: () => { setSurface('connect'); conGo('obsidian'); } },
     { label: 'Inspect agent context', k: '', run: () => { setSurface('harness'); harGo('context'); } },
     { label: 'Analyze an email', k: '', run: () => { setSurface('security'); secGo('email'); } },
     { label: 'Check a domain (DMARC)', k: '', run: () => { setSurface('security'); secGo('dmarc'); } },

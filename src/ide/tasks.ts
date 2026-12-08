@@ -8,7 +8,7 @@ import { trigger as triggerLindy } from '../integrations/lindy.js';
 import { traced } from '../integrations/langsmith.js';
 import { getPolicy, restore, toolAllowed } from '../security/guardrails.js';
 import { requiresReview } from '../security/behavior.js';
-import { META_TOOLS, runMetaTool } from '../tools/progressive.js';
+import { metaTools, runMetaTool } from '../tools/progressive.js';
 import { RUN_CODE_TOOL, runCode } from '../tools/codeexec.js';
 import { DATA_DIR, listFiles, readSrc, readSrcOrEmpty, writeSrc, runTypecheck, readJson, writeJson, safePath } from './workspace.js';
 
@@ -146,6 +146,8 @@ async function runTool(t: IdeTask, name: string, input: Record<string, unknown>)
       const r = await runTypecheck();
       return r.ok ? 'No type errors.' : r.problems.slice(0, 40).map((p) => `${p.file}:${p.line}:${p.col} ${p.code} ${p.message}`).join('\n');
     }
+    case 'search_notes':
+    case 'read_note':
     case 'search_tools':
     case 'call_tool':
     case 'list_skills':
@@ -195,7 +197,7 @@ async function execute(t: IdeTask): Promise<void> {
       : name === 'dispatch_agent' ? `dispatch_agent ${String(input.agentId ?? '')}.${String(input.command ?? '')}` : name);
     const r = await runLoop({
       agent: 'IDE', session, system: SYSTEM, messages, maxTokens: 16_000, signal: ctrl.signal, task: messages[0].role === 'user' ? messages[0].content : t.prompt,
-      tools: [...TOOLS, ...META_TOOLS, ...(getPolicy().codeExecution ? [RUN_CODE_TOOL] : [])],
+      tools: [...TOOLS, ...metaTools(), ...(getPolicy().codeExecution ? [RUN_CODE_TOOL] : [])],
       execute: (call) => traced(call.name, 'tool', call.input, () => runTool(t, call.name, call.input), { outputs: (o) => ({ output: o }) }),
       hooks: {
         onModel: (res) => {

@@ -24,6 +24,8 @@ export interface ProviderInfo {
   // OpenAI's newer models reject max_tokens in favour of max_completion_tokens.
   maxTokensField?: 'max_tokens' | 'max_completion_tokens';
   local?: boolean;
+  // Providers without function calling are skipped for requests that carry tools.
+  noTools?: boolean;
 }
 
 export const PROVIDERS: ProviderInfo[] = [
@@ -46,7 +48,7 @@ export const PROVIDERS: ProviderInfo[] = [
     ],
   },
   {
-    id: 'google', label: 'Google Gemini', kind: 'openai-compat', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', keyEnv: 'GEMINI_API_KEY',
+    id: 'google', label: 'Google Gemini (AI Studio)', kind: 'openai-compat', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', keyEnv: 'GEMINI_API_KEY',
     docs: 'aistudio.google.com',
     models: [
       { id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro', tier: 'frontier' },
@@ -76,6 +78,20 @@ export const PROVIDERS: ProviderInfo[] = [
   {
     id: 'openrouter', label: 'OpenRouter', kind: 'openai-compat', baseUrl: 'https://openrouter.ai/api/v1', keyEnv: 'OPENROUTER_API_KEY', docs: 'openrouter.ai',
     models: [{ id: 'openrouter/auto', label: 'OpenRouter Auto', tier: 'balanced' }],
+  },
+  {
+    id: 'perplexity', label: 'Perplexity Sonar', kind: 'openai-compat', baseUrl: 'https://api.perplexity.ai', keyEnv: 'PERPLEXITY_API_KEY', baseUrlEnv: 'PERPLEXITY_BASE_URL', docs: 'perplexity.ai/settings/api',
+    noTools: true,
+    models: [
+      { id: 'sonar-reasoning-pro', label: 'Sonar Reasoning Pro', tier: 'frontier' },
+      { id: 'sonar-pro', label: 'Sonar Pro', tier: 'balanced' },
+      { id: 'sonar', label: 'Sonar', tier: 'fast' },
+    ],
+  },
+  {
+    id: 'lmstudio', label: 'LM Studio (local)', kind: 'openai-compat', baseUrl: 'http://127.0.0.1:1234/v1', baseUrlEnv: 'LMSTUDIO_BASE_URL', docs: 'lmstudio.ai',
+    local: true,
+    models: [],
   },
   {
     id: 'ollama', label: 'Ollama (local)', kind: 'openai-compat', baseUrl: 'http://127.0.0.1:11434/v1', baseUrlEnv: 'OLLAMA_BASE_URL', docs: 'ollama.com',

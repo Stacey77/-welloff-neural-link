@@ -6,8 +6,8 @@ import {
   ENTITY_STATUSES, ENTITY_TYPES, get, isEntityStatus, isEntityType, list, relatedOf, remove, setStatus, summary, upsert, link,
   type EntityDraft, type EntityType,
 } from './memory.js';
-import { list as listNotifications, markRead, subscribe, unreadCount } from './notify.js';
-import { handleEvent, parseEvent, watchStatus, type EventOutcome } from './watch.js';
+import { list as listNotifications, markRead, sendNotification, subscribe, unreadCount } from './notify.js';
+import { checkNow, handleEvent, parseEvent, watchStatus, type EventOutcome } from './watch.js';
 import { chat, getHistory } from './eve.js';
 
 const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
@@ -134,6 +134,20 @@ assistantRouter.post('/notifications/read', (req: Request, res: Response) => {
   const id = (req.body ?? {}).id;
   if (typeof id !== 'string' || !id) return bad(res, '"id" must be a notification id or "all".');
   res.json({ changed: markRead(id), unread: unreadCount() });
+});
+
+// EVE checks deadlines only when asked: opening the EVE screen or clicking Check now.
+assistantRouter.post('/check', (_req: Request, res: Response) => {
+  res.json({ ...checkNow(), unread: unreadCount() });
+});
+
+// Sends one notification to Lindy after the person clicks Send.
+assistantRouter.post('/notifications/:id/send', async (req: Request, res: Response) => {
+  try {
+    res.json(await sendNotification(req.params.id));
+  } catch (err) {
+    bad(res, errorText(err));
+  }
 });
 
 assistantRouter.get('/notifications/stream', (req: Request, res: Response) => {

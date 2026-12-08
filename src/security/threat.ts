@@ -7,8 +7,8 @@ import { allEvents, type SecurityEvent } from './events.js';
 import { capture } from './governance.js';
 import { severityRank, type Severity } from './detectors.js';
 
-// Managed threat response: a review loop correlates new security events into incidents,
-// asks a model for triage when one is configured, and notifies through Lindy.
+// Managed threat response: a review correlates new security events into incidents.
+// Reviews, AI triage and Lindy notifications each run only when a person asks for them.
 
 export interface Incident {
   id: string;
@@ -63,13 +63,14 @@ async function triage(inc: Incident, evs: SecurityEvent[]): Promise<void> {
 }
 
 async function notify(inc: Incident): Promise<void> {
-  if (severityRank(inc.severity) < 3 || !lindyStatus().outbound) { inc.notified = 'skipped'; return; }
+  if (!lindyStatus().outbound) throw new Error('Lindy outbound is not configured (LINDY_WEBHOOK_URL)');
   try {
     await triggerLindy({ event: 'security.incident', id: inc.id, title: inc.title, severity: inc.severity, actor: inc.actor, triage: 'summary' in (inc.triage ?? {}) ? (inc.triage as { summary: string }).summary : undefined });
     inc.notified = 'sent';
     inc.timeline.push({ at: Date.now(), text: 'Notified through Lindy' });
-  } catch {
+  } catch (err) {
     inc.notified = 'failed';
+    inc.timeline.push({ at: Date.now(), text: `Lindy notification failed: ${err instanceof Error ? err.message : String(err)}` });
   }
 }
 
@@ -81,14 +82,14 @@ export function onIncident(fn: (inc: Incident) => void): () => void {
 
 let running: Promise<unknown> | null = null;
 
-export async function review(opts: { triage?: boolean } = {}): Promise<{ opened: number; updated: number }> {
+export async function review(): Promise<{ opened: number; updated: number }> {
   if (running) await running;
   const job = (async () => {
     const now = Date.now();
     const since = state.lastReviewAt;
     const fresh = allEvents().filter((e) => e.at > since);
     let opened = 0, updated = 0;
-    const toTriage: [Incident, SecurityEvent[]][] = [];
+    const openedNow: Incident[] = [];
     for (const rule of RULES) {
       const groups = new Map<string, SecurityEvent[]>();
       for (const e of fresh.filter(rule.match)) groups.set(keyFor(rule, e), [...(groups.get(keyFor(rule, e)) ?? []), e]);
@@ -113,13 +114,12 @@ export async function review(opts: { triage?: boolean } = {}): Promise<{ opened:
           };
           state.incidents.unshift(inc);
           capture('incident', 'threat-response', inc.title, `${inc.severity} · ${inc.rule}`, { id: inc.id });
-          if (opts.triage !== false) toTriage.push([inc, windowEvs]);
+          openedNow.push(inc);
           opened++;
         }
       }
     }
-    for (const [inc, evs] of toTriage) { await triage(inc, evs); await notify(inc); }
-    for (const [inc] of toTriage) for (const fn of incidentListeners) { try { fn(inc); } catch { /* listeners never block review */ } }
+    for (const inc of openedNow) for (const fn of incidentListeners) { try { fn(inc); } catch { /* listeners never block review */ } }
     state.lastReviewAt = now;
     state.lastRunAt = now;
     state.incidents = state.incidents.slice(0, 500);
@@ -161,9 +161,12 @@ export async function retriage(id: string): Promise<Incident> {
   return inc;
 }
 
-let timer: NodeJS.Timeout | undefined;
-export function startThreatResponse(intervalMs = Number(process.env.NL_THREAT_INTERVAL_MS ?? 5 * 60_000)): void {
-  if (timer) return;
-  timer = setInterval(() => { review().catch((err) => console.error('[threat]', err instanceof Error ? err.message : err)); }, intervalMs);
-  timer.unref();
+/** Sends one incident to Lindy. Only called when a person clicks "Send to Lindy". */
+export async function sendToLindy(id: string): Promise<Incident> {
+  const inc = state.incidents.find((i) => i.id === id);
+  if (!inc) throw new Error('Incident not found');
+  await notify(inc);
+  capture('incident', 'threat-response', `${inc.title} → Lindy (${inc.notified})`, 'approved by a person', { id: inc.id });
+  save();
+  return inc;
 }

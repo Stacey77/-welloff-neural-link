@@ -1,7 +1,7 @@
 import { Router, type Request, type Response } from 'express';
 import { timingSafeEqual } from 'crypto';
 import { envValue } from '../llm/catalog.js';
-import { cancelJob, createJob, decide, deleteJob, getJob, listJobs, startJob } from './jobs.js';
+import { cancelJob, createJob, decide, decidePlan, deleteJob, getJob, listJobs, startJob } from './jobs.js';
 import { triggerSettings, updateTrigger } from './triggers.js';
 import { REGISTRY } from './registry.js';
 
@@ -18,17 +18,19 @@ const h = (fn: Handler) => async (req: Request, res: Response) => {
 
 export const jobsRouter = Router();
 jobsRouter.get('/', h((req) => ({ jobs: listJobs(Math.min(300, Number(req.query.limit) || 100)), triggers: triggerSettings(), webhookSecretSet: Boolean(envValue('JOBS_WEBHOOK_SECRET')) })));
-jobsRouter.post('/', h((req) => createJob(String(req.body?.input ?? ''), { title: req.body?.title, autoRun: req.body?.autoRun !== false, autoApprove: Boolean(req.body?.autoApprove), tasks: req.body?.tasks })));
+jobsRouter.post('/', h((req) => createJob(String(req.body?.input ?? ''), { title: req.body?.title, start: req.body?.start !== false, tasks: req.body?.tasks })));
 jobsRouter.get('/registry', h(() => REGISTRY));
 jobsRouter.get('/:id', h((req) => { const j = getJob(req.params.id); if (!j) throw new Error('Job not found'); return j; }));
 jobsRouter.post('/:id/start', h((req) => startJob(req.params.id)));
+jobsRouter.post('/:id/plan/approve', h((req) => decidePlan(req.params.id, true)));
+jobsRouter.post('/:id/plan/reject', h((req) => decidePlan(req.params.id, false)));
 jobsRouter.post('/:id/approve', h((req) => decide(req.params.id, String(req.body?.taskId ?? 'all'), true)));
 jobsRouter.post('/:id/reject', h((req) => decide(req.params.id, String(req.body?.taskId ?? 'all'), false)));
 jobsRouter.post('/:id/cancel', h((req) => cancelJob(req.params.id)));
 jobsRouter.delete('/:id', h((req) => { deleteJob(req.params.id); return { deleted: true }; }));
 jobsRouter.put('/triggers/:id', h((req) => updateTrigger(req.params.id, req.body ?? {})));
 
-// Inbound jobs from other systems. Never auto-approves actions.
+// Inbound jobs from other systems. They wait for a person to start them; nothing runs on arrival.
 export const jobsWebhookRouter = Router();
 jobsWebhookRouter.post('/', h((req, res) => {
   const expected = envValue('JOBS_WEBHOOK_SECRET');
